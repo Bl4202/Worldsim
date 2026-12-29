@@ -35,12 +35,29 @@ export interface FitOptions {
   stretch: number;
   /** Bridges the water between islands, so a name can run across an island group. */
   bridge?: boolean;
+  /** The steepest a name may lie, in radians. */
+  tilt?: number;
+  /** How strongly a name may bend, as a share of the usual. */
+  curve?: number;
+  /** Places the name should keep clear of. */
+  avoid?: Box[];
+}
+
+/** A rectangle around a place: how far it reaches each way, in radians. */
+export interface Box {
+  lon: number;
+  lat: number;
+  west: number;
+  east: number;
+  south: number;
+  north: number;
 }
 
 const SQUARES = 64;
 
 /** Finds the largest place for a name inside an area of the map. */
-export function fitName(cells: ArrayLike<number>, width: number, grid: Grid, { min, max, stretch, bridge }: FitOptions): NameShape {
+export function fitName(cells: ArrayLike<number>, width: number, grid: Grid, options: FitOptions): NameShape {
+  const { min, max, stretch, bridge, tilt = Math.PI / 2, curve = 1, avoid = [] } = options;
   // ---- draw the area on a small flat grid around its middle ----------------------------------------
   const n = cells.length;
   const sum = [0, 0, 0];
@@ -74,6 +91,12 @@ export function fitName(cells: ArrayLike<number>, width: number, grid: Grid, { m
   for (let k = 0; k < n; k++) mask[Math.floor(row(vs[k])) * w + Math.floor(column(us[k]))] = 1;
   mask = fillHoles(mask, w, h, bridge ? 2 : 5);
   if (bridge) mask = fillHoles(mask, w, h, 3);
+  for (const box of avoid) {
+    const [u, v] = plane.flatten(lonLatToVec(box.lon, box.lat));
+    for (let y = Math.max(0, Math.floor(row(v - box.south))); y <= Math.min(h - 1, Math.floor(row(v + box.north))); y++) {
+      for (let x = Math.max(0, Math.floor(column(u - box.west))); x <= Math.min(w - 1, Math.floor(column(u + box.east))); x++) mask[y * w + x] = 0;
+    }
+  }
   const depth = squareDepth(mask, w, h);
   const depthAt = (u: number, v: number) => {
     const x = Math.floor(column(u));
@@ -89,6 +112,7 @@ export function fitName(cells: ArrayLike<number>, width: number, grid: Grid, { m
   const line = new Float64Array(steps + 1);
   for (let a = -5; a <= 6; a++) {
     const angle = (a * Math.PI) / 12;
+    if (Math.abs(angle) > tilt + 1e-9) continue;
     const [cos, sin] = [Math.cos(angle), Math.sin(angle)];
     // Nearly upright names are hard to read, so they must be clearly larger to win.
     const favor = 1 - 0.3 * Math.abs(sin) ** 1.5;
@@ -107,7 +131,7 @@ export function fitName(cells: ArrayLike<number>, width: number, grid: Grid, { m
   if (best.size === 0) {
     best = { ...best, u: us[0], v: vs[0], size: min, length: min * width };
   } else {
-    best = bendLine(best, width, max, depthAt, square);
+    best = bendLine(best, width, max, depthAt, square, curve);
     best.length = pullApart(best, width, stretch, depthAt, square);
   }
   if (best.size < min) {
@@ -174,10 +198,10 @@ function spanFits(l: Line, size: number, length: number, depthAt: (u: number, v:
 }
 
 /** Bends the line to follow the area when that gives larger letters. */
-function bendLine(start: Line, width: number, max: number, depthAt: (u: number, v: number) => number, square: number): Line {
+function bendLine(start: Line, width: number, max: number, depthAt: (u: number, v: number) => number, square: number, curve: number): Line {
   let best = start;
   const [cos, sin] = [Math.cos(start.angle), Math.sin(start.angle)];
-  for (const bend of [-0.16, -0.11, -0.06, 0.06, 0.11, 0.16]) {
+  for (const bend of [-0.16, -0.11, -0.06, 0.06, 0.11, 0.16].map((b) => b * curve)) {
     for (let shift = -2; shift <= 2; shift++) {
       const l = { ...start, bend, u: start.u - shift * square * 1.5 * sin, v: start.v + shift * square * 1.5 * cos };
       let size = best.size * 1.05;

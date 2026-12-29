@@ -22,6 +22,8 @@ const FADE: Record<NameKind, [number, number, number, number]> = {
 const DARK_INK: Rgb = [24, 22, 26];
 const LIGHT_INK: Rgb = [250, 246, 236];
 const SEA_INK: Rgb = [214, 232, 246];
+/** Space between the letters of state names, in letter heights. Other names are spread along their lines. */
+const STATE_SPACING = 0.03;
 /** Natural features worth naming, and how strongly. */
 const LANDS = new Set(['mountain', 'desert', 'forest', 'savanna', 'tundra', 'wetland']);
 
@@ -82,7 +84,7 @@ export class MapNames {
     for (const s of game.states) {
       const nation = game.nations[s.nation];
       const ink = brightness(nation?.color ?? [150, 150, 150]) < 0.42 ? LIGHT_INK : DARK_INK;
-      names.push({ text: s.name, font: 'place', kind: 'state', shape: s.label, ink, strength: 0.72, nationSize: nation?.label.size ?? 1 });
+      names.push({ text: s.name, font: 'place', kind: 'state', shape: s.label, ink, strength: 1, nationSize: nation?.label.size ?? 1 });
     }
     // Small nations are written last, so a large neighbour's name never covers them.
     for (const n of [...game.nations].sort((a, b) => b.label.size - a.label.size)) {
@@ -102,7 +104,8 @@ export class MapNames {
       const { shape } = name;
       const chars = [...name.text];
       const natural = this.atlas.width(name.font, name.text);
-      const spacing = Math.max(0.03, (shape.length / shape.size - natural) / Math.max(1, chars.length - 1));
+      const spread = (shape.length / shape.size - natural) / Math.max(1, chars.length - 1);
+      const spacing = name.kind === 'state' ? STATE_SPACING : Math.max(0.03, spread);
       const total = natural + spacing * (chars.length - 1);
       const size = Math.min(shape.size, Math.max(shape.length, natural * shape.size * 0.9) / total);
       const length = total * size;

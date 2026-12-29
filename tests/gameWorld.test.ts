@@ -5,7 +5,7 @@ import { RESOURCES, shareOut, startingEconomy } from '../src/mapbuild/economy.ts
 import { buildGameWorld } from '../src/mapbuild/gameWorld.ts';
 import { findPieces, Grid, NONE } from '../src/mapbuild/grid.ts';
 import { LINK } from '../src/mapbuild/links.ts';
-import { fitName } from '../src/mapbuild/nameFit.ts';
+import { fitName, tangentPlane } from '../src/mapbuild/nameFit.ts';
 import { provinceCount } from '../src/mapbuild/provinces.ts';
 import { buildFrom, checkGameWorld } from '../tools/checkWorld.ts';
 import { makeTestWorld } from '../tools/makeTestWorld.ts';
@@ -115,6 +115,26 @@ describe('names on the map', () => {
 
   it('keep a readable size in the smallest area', () => {
     expect(fitName([180 * 720 + 360], 6, area, options).size).toBe(options.min);
+  });
+
+  it('never lie steeper than allowed', () => {
+    const tall = patch((x, y) => x >= 350 && x < 370 && y >= 130 && y < 230);
+    expect(Math.abs(fitName(tall, 6, area, options).angle)).toBeGreaterThan(1.3);
+    expect(Math.abs(fitName(tall, 6, area, { ...options, tilt: Math.PI / 4 }).angle)).toBeLessThan(Math.PI / 4 + 0.05);
+  });
+
+  it('keep clear of the places they should avoid', () => {
+    const wide = patch((x, y) => x >= 280 && x < 440 && y >= 140 && y < 220);
+    const open = fitName(wide, 6, area, options);
+    const box = { lon: open.lon, lat: open.lat, west: 0.08, east: 0.08, south: 0.08, north: 0.08 };
+    const moved = fitName(wide, 6, area, { ...options, avoid: [box] });
+    const plane = tangentPlane(moved.lon, moved.lat);
+    for (let k = 0; k <= 20; k++) {
+      const along = (k / 20 - 0.5) * moved.length;
+      const [lon, lat] = plane.place(along * Math.cos(moved.angle), along * Math.sin(moved.angle));
+      const [dx, dy] = [(lon - box.lon) * (Math.PI / 180), (lat - box.lat) * (Math.PI / 180)];
+      expect(Math.abs(dx) > box.east - 0.01 || Math.abs(dy) > box.north - 0.01).toBe(true);
+    }
   });
 });
 

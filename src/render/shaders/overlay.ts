@@ -91,7 +91,8 @@ void main() {
   vUv = cell + position.xy * uCellUv;
   bool dark = uDarkInk && kind < 2;
   vLook = vec4(dark ? vec3(0.08, 0.07, 0.09) : look.rgb, alpha);
-  vHalo = dark ? 1.4 : uHalo;
+  // State names are small, so they need a crisp edge.
+  vHalo = kind == 1 ? 1.5 : (dark ? 1.4 : uHalo);
   gl_Position = toClip(toScreenNear(center, along * em.x + up * em.y).xy);
 }
 `;
