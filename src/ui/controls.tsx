@@ -48,7 +48,7 @@ interface SliderProps {
 export function Slider({ label, value, min, max, step, ticks = [], tone = 'plain', onChange }: SliderProps) {
   return (
     <label className="slider">
-      <span className="label center">{label}</span>
+      <span className="label">{label}</span>
       <span className={`track ${tone}`}>
         {ticks.map((t) => <i key={t} style={{ left: `${((t - min) / (max - min)) * 100}%` }} />)}
         <input type="range" min={min} max={max} step={step} value={value} aria-label={label}

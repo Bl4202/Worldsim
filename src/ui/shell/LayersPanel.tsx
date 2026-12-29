@@ -1,70 +1,63 @@
 import { useEffect, useState } from 'react';
-import { type OverlayId, setApp, setOverlay, useApp } from '../../app/store.ts';
-import type { MapModeId, MapStyle } from '../../render/mapRenderer.ts';
+import { MAP_MODES, type MapMode } from '../../app/mapModes.ts';
+import { getApp, mapStyle, type OverlayId, setApp, setOverlay, useApp } from '../../app/store.ts';
 import { Icon } from '../icons.tsx';
 
-const MODES: { id: MapModeId; name: string; tag: string }[] = [
-  { id: 'natural', name: 'Natural', tag: 'From orbit' },
-  { id: 'elevation', name: 'Elevation', tag: 'Atlas' },
-  { id: 'plates', name: 'Tectonic Plates', tag: 'Geology' },
-];
-
-const OVERLAYS: { id: OverlayId; name: string; tag: string; picture: [MapModeId, Partial<MapStyle>] }[] = [
-  { id: 'plateLines', name: 'Plate Boundaries', tag: 'Lines', picture: ['elevation', { plateLines: 1, relief: 0.4 }] },
-  { id: 'relief', name: 'Relief Shading', tag: 'Light', picture: ['elevation', {}] },
-  { id: 'sunlight', name: 'Day and Night', tag: 'Light', picture: ['natural', { sunlight: 1 }] },
+const OVERLAYS: { id: OverlayId; name: string; needsNations?: boolean }[] = [
+  { id: 'borders', name: 'Borders', needsNations: true },
+  { id: 'names', name: 'Names', needsNations: true },
+  { id: 'cities', name: 'Cities', needsNations: true },
+  { id: 'rivers', name: 'Rivers', needsNations: true },
+  { id: 'relief', name: 'Relief shading' },
+  { id: 'plateLines', name: 'Plate boundaries' },
+  { id: 'sunlight', name: 'Day and night' },
 ];
 
 export function LayersPanel() {
   const map = useApp((s) => s.map);
   const mode = useApp((s) => s.mode);
   const overlays = useApp((s) => s.overlays);
+  const hasNations = useApp((s) => !!s.world?.game);
   const [pictures, setPictures] = useState<Record<string, string>>({});
+  const useful = (item: { needsNations?: boolean }) => hasNations || !item.needsNations;
 
   useEffect(() => {
     if (!map) return;
-    const next: Record<string, string> = {};
-    for (const m of MODES) next[m.id] = map.picture(m.id);
-    for (const o of OVERLAYS) next[o.id] = map.picture(...o.picture);
-    setPictures(next);
+    const modes = MAP_MODES.filter((m: MapMode) => getApp().world?.game || !m.needsNations);
+    setPictures(Object.fromEntries(modes.map((m) => [m.id, map.picture(mapStyle(getApp(), m.id))])));
     map.invalidate();
   }, [map]);
 
   return (
-    <aside className="right">
+    <div className="scroller">
       <h3 className="label"><Icon name="layers" size={12} />Map modes</h3>
-      {MODES.map((m) => (
-        <button type="button" key={m.id} className={`layer ${mode === m.id ? 'chosen' : ''}`} aria-pressed={mode === m.id}
-          onClick={() => setApp({ mode: m.id })}>
-          <Picture src={pictures[m.id]} />
-          <span className="name">{m.name}</span>
-          <span className="tag">{m.tag}</span>
-          <span className="eye"><Icon name={mode === m.id ? 'eye' : 'eyeOff'} size={15} /></span>
-        </button>
-      ))}
+      <div className="modes">
+        {MAP_MODES.filter(useful).map((m) => (
+          <button type="button" key={m.id} className={`layer ${mode === m.id ? 'chosen' : ''}`} aria-pressed={mode === m.id} onClick={() => setApp({ mode: m.id })}>
+            <span className="picture">{pictures[m.id] && <img src={pictures[m.id]} alt="" />}</span>
+            <span className="name">{m.name}</span>
+            <small>{m.tag}</small>
+          </button>
+        ))}
+      </div>
       <h3 className="label">Overlays</h3>
-      {OVERLAYS.map((o) => {
-        const { on, strength } = overlays[o.id];
-        return (
-          <div key={o.id} className={`layer ${on ? '' : 'off'}`}>
-            <Picture src={pictures[o.id]} />
-            <span className="name">{o.name}</span>
-            <span className="tag">{o.tag}</span>
-            <button type="button" className="eye" aria-pressed={on} title={on ? 'Hide' : 'Show'} aria-label={`${on ? 'Hide' : 'Show'} ${o.name}`}
-              onClick={() => setOverlay(o.id, { on: !on })}>
-              <Icon name={on ? 'eye' : 'eyeOff'} size={15} />
-            </button>
-            <label className="percent">
-              <input type="number" min={5} max={100} step={5} value={Math.round(strength * 100)} aria-label={`${o.name} strength`}
-                onChange={(e) => setOverlay(o.id, { on: true, strength: Math.max(0.05, Math.min(1, e.target.valueAsNumber / 100 || 0.05)) })} />%
-            </label>
-          </div>
-        );
-      })}
-    </aside>
+      <ul className="overlays">
+        {OVERLAYS.filter(useful).map((o) => {
+          const { on, strength } = overlays[o.id];
+          return (
+            <li key={o.id} className={on ? '' : 'off'}>
+              <button type="button" className="eye" aria-pressed={on} title={on ? 'Hide' : 'Show'} aria-label={`${on ? 'Hide' : 'Show'} ${o.name}`} onClick={() => setOverlay(o.id, { on: !on })}>
+                <Icon name={on ? 'eye' : 'eyeOff'} size={15} />
+              </button>
+              <span className="name">{o.name}</span>
+              <label className="percent">
+                <input type="number" min={5} max={100} step={5} value={Math.round(strength * 100)} aria-label={`${o.name} strength`}
+                  onChange={(e) => setOverlay(o.id, { on: true, strength: Math.max(0.05, Math.min(1, e.target.valueAsNumber / 100 || 0.05)) })} />%
+              </label>
+            </li>
+          );
+        })}
+      </ul>
+    </div>
   );
-}
-
-function Picture({ src }: { src?: string }) {
-  return <span className="picture">{src && <img src={src} alt="" />}</span>;
 }

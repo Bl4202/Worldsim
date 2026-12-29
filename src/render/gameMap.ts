@@ -1,12 +1,13 @@
-import type { TerrainMap } from '../mapbuild/buildTerrain.ts';
-import { MapRenderer, type MapModeId, type MapStyle } from './mapRenderer.ts';
+import type { WorldMap } from '../mapbuild/buildTerrain.ts';
+import { type Highlight, MapRenderer, type MapStyle } from './mapRenderer.ts';
 import { MapView, type ProjectionId } from './mapView.ts';
 
 export interface GameMapEvents {
   /** The view moved, zoomed or changed size. */
   onView(view: MapView): void;
-  onHover(place: [number, number] | null): void;
-  onClick(place: [number, number]): void;
+  /** The pointer is over another place. The province is null in worlds without nations. */
+  onHover(place: [number, number] | null, province: number | null): void;
+  onClick(place: [number, number], province: number | null, button: 'left' | 'right'): void;
 }
 
 const KEY_PAN: Record<string, [number, number]> = {
@@ -35,9 +36,12 @@ export class GameMap {
   private readonly abort = new AbortController();
   private style: MapStyle;
   private sun = { lon: 0, lat: 0 };
+  private highlight: Highlight = { state: -1, nation: -1, hoveredState: -1 };
   private request = 0;
+  private hoverRequest = 0;
   private lastFrame = 0;
   private viewChanged = true;
+  private pointerStale = false;
   private lastDraw = 0;
   private sharpen: ReturnType<typeof setTimeout> | undefined;
   private readonly keys = new Set<string>();
@@ -47,7 +51,7 @@ export class GameMap {
   private zoom: { target: number; place: [number, number] | null; x: number; y: number } | null = null;
   private flight: { from: [number, number, number]; to: [number, number, number]; start: number; ms: number } | null = null;
 
-  constructor(canvas: HTMLCanvasElement, map: TerrainMap, style: MapStyle, events: GameMapEvents) {
+  constructor(canvas: HTMLCanvasElement, map: WorldMap, style: MapStyle, events: GameMapEvents) {
     this.canvas = canvas;
     this.style = style;
     this.events = events;
@@ -67,6 +71,14 @@ export class GameMap {
 
   setStyle(style: MapStyle): void {
     this.style = style;
+    this.invalidate();
+  }
+
+  /** Outlines a state and its nation, and brightens the state under the pointer. */
+  setHighlight(highlight: Highlight): void {
+    const { state, nation, hoveredState } = this.highlight;
+    if (highlight.state === state && highlight.nation === nation && highlight.hoveredState === hoveredState) return;
+    this.highlight = highlight;
     this.invalidate();
   }
 
@@ -100,9 +112,15 @@ export class GameMap {
     this.flyTo(this.view.lon, this.view.flat ? 0 : this.view.lat * 0.4, this.view.wholeWorldKmPerPx);
   }
 
-  flyTo(lon: number, lat: number, kmPerPx = Math.min(this.view.kmPerPx, this.view.wholeWorldKmPerPx * 0.3)): void {
+  /** Glides to a place. When a panel covers the left of the map, the place lands in the middle of what is left. */
+  flyTo(lon: number, lat: number, kmPerPx = Math.min(this.view.kmPerPx, this.view.wholeWorldKmPerPx * 0.3), coveredPx = 0): void {
     this.stop();
     const v = this.view;
+    if (coveredPx > 0) {
+      const there = Object.assign(new MapView(v.radiusKm), v, { lon, lat, kmPerPx });
+      there.clamp();
+      [lon, lat] = there.unproject((v.width - coveredPx) / 2, v.height / 2) ?? [lon, lat];
+    }
     const turn = ((((lon - v.lon + 180) % 360) + 360) % 360) - 180;
     const far = Math.min(1, Math.hypot(turn, lat - v.lat) / 120);
     this.flight = {
@@ -114,9 +132,10 @@ export class GameMap {
     this.invalidate();
   }
 
-  picture(mode: MapModeId, extra: Partial<MapStyle> = {}): string {
+  picture(style: Partial<MapStyle>): string {
     const guides = { equator: false, tropics: false, polar: false, grid: false };
-    return this.renderer.picture(this.view, { mode, relief: 1, plateLines: 0, sunlight: 0, guides, ...extra });
+    const plain = { base: 'natural', areas: null, glow: 0, borders: 0, names: { nations: 0, nature: 0, darkInk: false }, cities: 0, rivers: 0, relief: 1, plateLines: 0, sunlight: 0, guides } as const;
+    return this.renderer.picture(this.view, { ...plain, ...style });
   }
 
   /** The current picture as a PNG at full quality. */
@@ -129,6 +148,7 @@ export class GameMap {
 
   dispose(): void {
     cancelAnimationFrame(this.request);
+    cancelAnimationFrame(this.hoverRequest);
     clearTimeout(this.sharpen);
     this.request = -1;
     this.abort.abort();
@@ -173,13 +193,34 @@ export class GameMap {
     if (this.viewChanged) {
       this.viewChanged = false;
       this.events.onView(this.view);
-      if (this.pointer && !this.drag?.moved) this.events.onHover(this.view.unproject(this.pointer.x, this.pointer.y));
+      this.pointerStale = true;
+    }
+    // Once the map stands still, something else may lie under the pointer.
+    if (this.pointerStale && !moving) {
+      this.pointerStale = false;
+      this.lookUnderPointer();
     }
     const busy = moving || this.drag?.moved || now - this.lastDraw < 50;
     this.lastDraw = now;
-    this.draw(busy ? this.movingRatio : this.stillRatio);
-    if (moving) this.invalidate();
+    const fading = this.draw(busy ? this.movingRatio : this.stillRatio, now);
+    if (moving || fading) this.invalidate();
     else if (busy && this.movingRatio < this.stillRatio) this.sharpenSoon();
+  }
+
+  /** Finds what lies under the pointer, at most once per frame. */
+  private lookUnderPointer(): void {
+    if (this.hoverRequest !== 0 || this.request === -1) return;
+    this.hoverRequest = requestAnimationFrame(() => {
+      this.hoverRequest = 0;
+      if (this.drag?.moved) return;
+      const place = this.pointer && this.view.unproject(this.pointer.x, this.pointer.y);
+      this.events.onHover(place, place && this.provinceAt(this.pointer!.x, this.pointer!.y));
+    });
+  }
+
+  /** The province drawn at a pixel, or null for the sky. */
+  provinceAt(x: number, y: number): number | null {
+    return this.renderer.pick(this.view, this.style, x, y, this.stillRatio);
   }
 
   /** Extra sharpness on ordinary screens, native on Retina. */
@@ -197,8 +238,8 @@ export class GameMap {
     this.sharpen = setTimeout(() => this.invalidate(), 120);
   }
 
-  private draw(pixelRatio: number): void {
-    this.renderer.render(this.view, this.style, this.sun, pixelRatio);
+  private draw(pixelRatio: number, now = performance.now()): boolean {
+    return this.renderer.render(this.view, this.style, this.sun, pixelRatio, this.highlight, now);
   }
 
   /** Moves the view one step. Returns true while something still moves. */
@@ -278,7 +319,7 @@ export class GameMap {
       this.pointer = { x, y };
       const drag = this.drag;
       if (!drag) {
-        this.events.onHover(this.view.unproject(x, y));
+        this.lookUnderPointer();
         return;
       }
       if (!drag.moved && Math.hypot(x - drag.x, y - drag.y) < DRAG_THRESHOLD_PX) return;
@@ -300,7 +341,7 @@ export class GameMap {
       if (!drag) return;
       if (!drag.moved) {
         this.spin = { x: 0, y: 0 };
-        if (e.type === 'pointerup' && drag.place) this.events.onClick(drag.place);
+        if (e.type === 'pointerup' && drag.place) this.events.onClick(drag.place, this.provinceAt(drag.x, drag.y), 'left');
       } else if (e.timeStamp - this.lastMove > 60) {
         this.spin = { x: 0, y: 0 };
       }
@@ -310,7 +351,13 @@ export class GameMap {
     canvas.addEventListener('pointercancel', release, options);
     canvas.addEventListener('pointerleave', () => {
       this.pointer = null;
-      this.events.onHover(null);
+      this.events.onHover(null, null);
+    }, options);
+    canvas.addEventListener('contextmenu', (e) => {
+      e.preventDefault();
+      const { x, y } = at(e);
+      const place = this.view.unproject(x, y);
+      if (place) this.events.onClick(place, this.provinceAt(x, y), 'right');
     }, options);
 
     canvas.addEventListener('wheel', (e) => {

@@ -2,8 +2,8 @@ import { useEffect, useState } from 'react';
 import { loadWorld } from '../app/loadWorld.ts';
 import { getApp, setApp, useApp } from '../app/store.ts';
 import { BottomBar } from './shell/BottomBar.tsx';
-import { LayersPanel } from './shell/LayersPanel.tsx';
 import { LeftRail } from './shell/LeftRail.tsx';
+import { SidePanel, useSide } from './shell/SidePanel.tsx';
 import { TopBar } from './shell/TopBar.tsx';
 import { Viewport } from './shell/Viewport.tsx';
 import { StartScreen } from './StartScreen.tsx';
@@ -11,6 +11,7 @@ import { StartScreen } from './StartScreen.tsx';
 export function App() {
   const screen = useApp((s) => s.screen);
   const world = useApp((s) => s.world);
+  const side = useSide();
   const dropping = useFileDrop();
   useClock();
   useKeyboardForMap();
@@ -18,11 +19,11 @@ export function App() {
   return (
     <>
       {world && (
-        <div className="shell">
+        <div className={`shell ${side ? '' : 'wide'}`}>
           <LeftRail />
           <TopBar />
           <Viewport key={world.fileName + world.stats.landKm2} world={world} />
-          <LayersPanel />
+          <SidePanel />
           <BottomBar />
         </div>
       )}

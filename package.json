@@ -10,7 +10,8 @@
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
     "play-test": "node tests/browser/shell.ts",
-    "inspect": "node tools/inspect.ts"
+    "inspect": "node tools/inspect.ts",
+    "check-world": "node tools/checkWorld.ts"
   },
   "dependencies": {
     "react": "^19.3.1",

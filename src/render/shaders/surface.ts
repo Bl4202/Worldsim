@@ -21,10 +21,23 @@ uniform float uRadiusKm;
 uniform vec2 uGrid;            // cells of the world grid
 uniform sampler2D uHeight;     // km
 uniform sampler2D uGround;
-uniform usampler2D uCells;     // plate * 2 + land
+uniform usampler2D uCells;     // province: land first, then sea zones, then lakes
+uniform usampler2D uPlateCells;
 uniform sampler2D uAtlasRamp, uNaturalRamp;
 
-uniform int uMode;             // 0 natural, 1 elevation, 2 plates
+uniform uint uLand, uWater;    // number of land provinces, and of land and sea together
+uniform usampler2D uOwners;    // state and nation of every land province
+uniform sampler2D uAreaColors; // colour of every province in this map mode; alpha is its strength
+uniform sampler2D uBorderKm;   // distance to the nearest national border
+uniform vec4 uBorders;         // strength of national, state, province and sea zone borders
+uniform float uGlow;           // strength of the band along national borders
+uniform ivec2 uSelected;       // state and nation, or -1
+uniform int uHovered;          // state, or -1
+uniform bool uPick;            // give the province number instead of a colour
+uniform vec2 uPixelOffset;     // device pixels, for drawing a single pixel of the view
+uniform float uPx;             // device pixels per screen pixel
+
+uniform int uMode;             // 0 natural, 1 elevation, 2 plates, 3 areas
 uniform float uRelief;         // 0 to 1
 uniform float uPlateLines;     // 0 to 1
 uniform float uSunlight;       // 0 to 1
@@ -36,7 +49,6 @@ uniform float uGridStep;       // degrees
 uniform vec3 uPlates[32];      // rotation axis times speed
 uniform vec3 uPlateCenters[32];
 uniform vec3 uPlateColors[32];
-uniform float uLineWidth;      // 1 on the map, more in small pictures
 
 out vec4 outColor;
 
@@ -88,6 +100,40 @@ float edgePx(vec3 vote, mat2 cellsPerPx) {
   vec2 g = vote.yz * cellsPerPx;
   return vote.x / max(length(g), 1e-6);
 }
+float lineAt(vec3 vote, mat2 cellsPerPx, float halfWidth) {
+  return 1.0 - smoothstep(halfWidth - 0.55, halfWidth + 0.55, abs(edgePx(vote, cellsPerPx)));
+}
+
+// Adds up the votes per group and keeps the two strongest. Only cells marked in gIn take part.
+const uint NOTHING = 0xffffffu;
+uint gKey[9];
+bool gIn[9];
+uint gFirst, gSecond;
+vec3 gFirstVote, gSecondVote;
+void findTopTwo() {
+  gFirst = gSecond = NOTHING;
+  gFirstVote = gSecondVote = vec3(0.0);
+  for (int i = 0; i < 9; i++) {
+    if (!gIn[i] || gKey[i] == gFirst || gKey[i] == gSecond) continue;
+    vec3 sum = vec3(0.0);
+    for (int k = 0; k < 9; k++) if (gIn[k] && gKey[k] == gKey[i]) sum += gVotes[k];
+    if (sum.x > gFirstVote.x) {
+      gSecondVote = gFirstVote;
+      gSecond = gFirst;
+      gFirstVote = sum;
+      gFirst = gKey[i];
+    } else if (sum.x > gSecondVote.x) {
+      gSecondVote = sum;
+      gSecond = gKey[i];
+    }
+  }
+}
+// Lakes count as part of what is selected, so its outline does not run around them.
+vec3 withLakes(vec3 chosen) {
+  if (chosen.x > -0.5) for (int i = 0; i < 9; i++) if (gIds[i] >= uWater) chosen += gVotes[i];
+  return chosen;
+}
+ivec2 slot(uint province) { return ivec2(province & 255u, province >> 8); }
 
 // ---- relief ---------------------------------------------------------------------------------------
 vec4 cubic(float t) {
@@ -122,7 +168,7 @@ float guideLine(float value, float at, float perPx, float width) {
 }
 
 void main() {
-  vec2 px = gl_FragCoord.xy - 0.5 * uViewSize;
+  vec2 px = gl_FragCoord.xy + uPixelOffset - 0.5 * uViewSize;
   vec3 p;
   vec3 toEye = vec3(0.0);
   float cover = 1.0;
@@ -177,9 +223,87 @@ void main() {
 
   gatherCells(st);
   vec3 landVote = vec3(-0.5, 0.0, 0.0);
-  for (int i = 0; i < 9; i++) if ((gIds[i] & 1u) == 1u) landVote += gVotes[i];
+  for (int i = 0; i < 9; i++) if (gIds[i] < uLand) landVote += gVotes[i];
   float coastPx = edgePx(landVote, cellsPerPx);
   float land = clamp(coastPx + 0.5, 0.0, 1.0);
+
+  // ---- whose land this is -------------------------------------------------------------------------
+  // Nations win first, then their states, then provinces, so all borders meet cleanly.
+  uint province = NOTHING;
+  uvec2 owner = uvec2(NOTHING);
+  float nationLine = 0.0, stateLine = 0.0, provinceLine = 0.0, zoneLine = 0.0;
+  float chosenLine = 0.0, chosenNationLine = 0.0, chosenEdge = 0.0;  // the outline of what is selected, and a dark edge under it
+  float lineScale = uPx * mix(0.8, 1.15, smoothstep(0.7, 6.0, zoom));
+  bool wantAreas = uMode == 3 || uPick || uBorders.x > 0.0 || uSelected.x >= 0 || uSelected.y >= 0;
+  if (wantAreas && land > 0.0) {
+    float most = -1.0;
+    for (int i = 0; i < 9; i++) {
+      gIn[i] = gIds[i] < uLand;
+      if (gIn[i] && gVotes[i].x > most) {
+        most = gVotes[i].x;
+        province = gIds[i];
+      }
+    }
+    bool mixed = false;
+    for (int i = 0; i < 9; i++) if (gIn[i] && gIds[i] != province) mixed = true;
+    owner = texelFetch(uOwners, slot(province), 0).rg;
+    vec3 chosen = vec3(-0.5, 0.0, 0.0), chosenNation = vec3(-0.5, 0.0, 0.0);
+    if (mixed) {
+      uvec2 owners[9];
+      for (int i = 0; i < 9; i++) {
+        owners[i] = gIn[i] ? texelFetch(uOwners, slot(gIds[i]), 0).rg : uvec2(NOTHING);
+        gKey[i] = owners[i].g;
+        if (int(owners[i].r) == uSelected.x) chosen += gVotes[i];
+        if (int(owners[i].g) == uSelected.y) chosenNation += gVotes[i];
+      }
+      findTopTwo();
+      owner.g = gFirst;
+      if (gSecond != NOTHING) nationLine = lineAt(gFirstVote - gSecondVote, cellsPerPx, 0.95 * lineScale);
+      for (int i = 0; i < 9; i++) {
+        gIn[i] = gIn[i] && owners[i].g == gFirst;
+        gKey[i] = owners[i].r;
+      }
+      findTopTwo();
+      owner.r = gFirst;
+      if (gSecond != NOTHING) stateLine = lineAt(gFirstVote - gSecondVote, cellsPerPx, 0.6 * lineScale);
+      for (int i = 0; i < 9; i++) {
+        gIn[i] = gIn[i] && owners[i].r == gFirst;
+        gKey[i] = gIds[i];
+      }
+      findTopTwo();
+      province = gFirst;
+      if (gSecond != NOTHING) provinceLine = lineAt(gFirstVote - gSecondVote, cellsPerPx, 0.45 * lineScale);
+    } else {
+      for (int i = 0; i < 9; i++) {
+        if (gIn[i] && int(owner.r) == uSelected.x) chosen += gVotes[i];
+        if (gIn[i] && int(owner.g) == uSelected.y) chosenNation += gVotes[i];
+      }
+    }
+    if (uSelected.x >= 0) {
+      chosen = withLakes(chosen);
+      chosenLine = lineAt(chosen, cellsPerPx, 1.2 * uPx);
+      chosenEdge = lineAt(chosen, cellsPerPx, 2.3 * uPx);
+    }
+    if (uSelected.y >= 0) {
+      chosenNation = withLakes(chosenNation);
+      chosenNationLine = lineAt(chosenNation, cellsPerPx, 1.2 * uPx);
+      chosenEdge = max(chosenEdge, lineAt(chosenNation, cellsPerPx, 2.5 * uPx));
+    }
+  }
+  if ((uPick || uBorders.w > 0.0) && landVote.x <= 0.0) {
+    for (int i = 0; i < 9; i++) {
+      gIn[i] = gIds[i] >= uLand;
+      gKey[i] = gIds[i];
+    }
+    findTopTwo();
+    province = gFirst;
+    if (gSecond != NOTHING && gFirst < uWater && gSecond < uWater) zoneLine = lineAt(gFirstVote - gSecondVote, cellsPerPx, 0.4 * lineScale);
+  }
+  if (uPick) {
+    uint found = cover < 0.5 ? 0xffffu : province;
+    outColor = vec4(float(found & 255u) / 255.0, float((found >> 8) & 255u) / 255.0, 0.0, 1.0);
+    return;
+  }
 
   float km = textureGrad(uHeight, at, dx, dy).r;
   float landKm = max(km, 0.004);
@@ -197,26 +321,37 @@ void main() {
     ground = texture(uAtlasRamp, vec2(rampPos(landKm), 0.5)).rgb;
     sea = texture(uAtlasRamp, vec2(rampPos(seaKm), 0.5)).rgb;
   }
+  if (uMode == 3) {
+    sea = mix(texture(uNaturalRamp, vec2(rampPos(seaKm), 0.5)).rgb, sea, 0.5);
+    if (province < uLand) {
+      vec3 soil = textureGrad(uGround, at, dx, dy).rgb;
+      vec3 paper = mix(vec3(dot(soil, vec3(0.3, 0.55, 0.15))), soil, 0.55) * 0.75 + 0.22;
+      vec4 area = texelFetch(uAreaColors, slot(province), 0);
+      // National colours are strongest along the border and let the land show through further in.
+      float toBorder = texture(uBorderKm, at).r / (PI * uRadiusKm / uGrid.y / zoom) / uPx;
+      float band = exp(-toBorder / 8.0) * uGlow;
+      vec3 tint = area.rgb * mix(1.0, 0.8, band);
+      ground = mix(paper, tint, area.a * mix(uGlow > 0.0 ? 0.78 : 0.88, 0.98, band));
+      if (int(owner.r) == uHovered) ground = mix(ground, vec3(1.0), 0.14);
+    }
+  }
 
   // ---- plates -------------------------------------------------------------------------------------
   uint plate = 999u, other = 999u;
   vec3 best = vec3(0.0), second = vec3(0.0);
   if (uMode == 2 || uPlateLines > 0.0) {
+    ivec2 size = ivec2(uGrid);
+    ivec2 b = ivec2(floor(st));
     for (int i = 0; i < 9; i++) {
-      uint id = gIds[i] >> 1;
-      if (id == plate || id == other) continue;
-      vec3 sum = vec3(0.0);
-      for (int k = 0; k < 9; k++) if ((gIds[k] >> 1) == id) sum += gVotes[k];
-      if (sum.x > best.x) {
-        second = best;
-        other = plate;
-        best = sum;
-        plate = id;
-      } else if (sum.x > second.x) {
-        second = sum;
-        other = id;
-      }
+      ivec2 cell = b + ivec2(i % 3 - 1, i / 3 - 1);
+      gKey[i] = texelFetch(uPlateCells, ivec2((cell.x + size.x * 2) % size.x, clamp(cell.y, 0, size.y - 1)), 0).r;
+      gIn[i] = true;
     }
+    findTopTwo();
+    plate = gFirst;
+    other = gSecond;
+    best = gFirstVote;
+    second = gSecondVote;
     if (uMode == 2) {
       vec3 c = uPlateColors[plate & 31u];
       ground = mix(c, ground, 0.12);
@@ -259,7 +394,7 @@ void main() {
     slope += vec2(dot(add, east), dot(add, north)) * 0.024 * rough * fine;
   }
 
-  float strength = mix(8.5, 12.0, fine) * uRelief;
+  float strength = mix(8.5, 12.0, fine) * uRelief * (uMode == 3 ? 0.72 : 1.0);
   vec3 normal = normalize(vec3(-slope * strength, 1.0));
   const vec3 LIGHT = normalize(vec3(-0.62, 0.62, 0.95));
   float shade = dot(normal, LIGHT) / LIGHT.z;
@@ -288,10 +423,20 @@ void main() {
     color = mix(color, vec3(0.13, 0.17, 0.20), coast * 0.75);
   }
 
+  // ---- borders ------------------------------------------------------------------------------------
+  vec3 ink = uMode == 0 ? vec3(0.98, 0.95, 0.86) : vec3(0.09, 0.08, 0.09);
+  color = mix(color, ink, zoneLine * uBorders.w * (1.0 - land));
+  color = mix(color, ink, provinceLine * uBorders.z * land);
+  color = mix(color, ink, stateLine * uBorders.y * land);
+  color = mix(color, ink, nationLine * uBorders.x * land);
+  color = mix(color, vec3(0.09, 0.07, 0.05), chosenEdge * 0.8);
+  color = mix(color, vec3(1.0, 0.87, 0.42), chosenNationLine);
+  color = mix(color, vec3(1.0), chosenLine);
+
   // ---- plate boundaries ---------------------------------------------------------------------------
   if (uPlateLines > 0.0 && second.x > 0.0) {
     vec3 vote = best - second;
-    float line = 1.0 - smoothstep(0.9, 1.9, edgePx(vote, cellsPerPx) / uLineWidth);
+    float line = lineAt(vote, cellsPerPx, 0.75 * uPx);
     if (line > 0.0) {
       // The same rule as boundaryKind in src/mapbuild/plates.ts.
       uint a = plate & 31u, b = other & 31u;

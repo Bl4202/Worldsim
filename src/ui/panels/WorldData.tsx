@@ -1,6 +1,6 @@
 import type { ReactNode } from 'react';
 import { getApp, type Place, setApp, useApp } from '../../app/store.ts';
-import type { TerrainMap } from '../../mapbuild/buildTerrain.ts';
+import type { WorldMap } from '../../mapbuild/buildTerrain.ts';
 import { plateDrift } from '../../mapbuild/plates.ts';
 import { formatHour } from '../../shared/calendar.ts';
 import { columnOfLon, DEG, lonLatToVec, rowOfLat } from '../../shared/geo.ts';
@@ -16,7 +16,7 @@ const CLIMATES = [
   'Tundra', 'Ice cap', 'Sea', 'Sea ice',
 ];
 
-export function WorldData({ world }: { world: TerrainMap }) {
+export function WorldData({ world }: { world: WorldMap }) {
   const pin = useApp((s) => s.pin);
   const hover = useApp((s) => s.hover);
   const pinName = useApp((s) => s.pinName);
@@ -80,8 +80,8 @@ export function WorldData({ world }: { world: TerrainMap }) {
   );
 }
 
-const cellAt = (world: TerrainMap, [lon, lat]: Place) => rowOfLat(lat, world.height) * world.width + columnOfLon(lon, world.width);
-const heightAt = (world: TerrainMap, place: Place) => world.heightKm[cellAt(world, place)];
+const cellAt = (world: WorldMap, [lon, lat]: Place) => rowOfLat(lat, world.height) * world.width + columnOfLon(lon, world.width);
+const heightAt = (world: WorldMap, place: Place) => world.heightKm[cellAt(world, place)];
 
 function sunHeight([lon, lat]: Place, sunLon: number, sunLat: number): number {
   const [a, b, c] = lonLatToVec(lon, lat);
@@ -89,7 +89,7 @@ function sunHeight([lon, lat]: Place, sunLon: number, sunLat: number): number {
   return Math.asin(Math.max(-1, Math.min(1, a * x + b * y + c * z))) / DEG;
 }
 
-function plateMotion(world: TerrainMap, place: Place): string {
+function plateMotion(world: WorldMap, place: Place): string {
   const plate = world.plates[world.plateId![cellAt(world, place)]];
   if (!plate) return '–';
   const { east, north } = plateDrift(plate, ...place, lonLatToVec(...place));

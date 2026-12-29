@@ -50,3 +50,54 @@ vec4 noiseGrad(vec3 p, uint seed) {
   return vec4(v, grad);
 }
 `;
+
+/** Where places on the planet land on the screen, for everything drawn on top of the surface. */
+export const PLACEMENT = /* glsl */ `
+precision highp float;
+precision highp int;
+uniform int uProjection;       // 0 globe, 1 equirectangular, 2 Miller, 3 equal-area
+uniform vec2 uViewSize;        // device pixels
+uniform vec3 uEye, uRight, uUp;
+uniform float uDistance, uTan;
+uniform vec2 uPlaneCenter;
+uniform float uPlanePerPx, uPlaneKx;
+
+// Device pixels from the middle of the view. z is above 0 where the place can be seen.
+vec3 toScreen(vec3 p) {
+  if (uProjection == 0) {
+    float facing = dot(p, uEye);
+    float scale = 0.5 * uViewSize.y / (uTan * (uDistance - facing));
+    return vec3(dot(p, uRight) * scale, dot(p, uUp) * scale, facing - 1.0 / uDistance);
+  }
+  float lat = asin(clamp(p.y, -1.0, 1.0));
+  float dLon = atan(p.z, -p.x) - 3.14159265358979 - uPlaneCenter.x / uPlaneKx;
+  dLon -= 6.28318530717959 * round(dLon / 6.28318530717959);
+  float y = uProjection == 1 ? lat : uProjection == 2 ? 1.25 * log(tan(0.7853981633974 + 0.4 * lat)) : sin(lat) * 1.1547005383793;
+  return vec3(dLon * uPlaneKx, y - uPlaneCenter.y, uPlanePerPx) / uPlanePerPx;
+}
+
+// The same for a point a little way from a place, given as a 3D offset in radians.
+vec3 toScreenNear(vec3 p, vec3 offset) {
+  if (uProjection == 0) return toScreen(normalize(p + offset));
+  float cosLat = max(0.02, length(p.xz));
+  vec3 east = vec3(p.z, 0.0, -p.x) / cosLat;
+  float lat = asin(clamp(p.y, -1.0, 1.0));
+  float stretch = uProjection == 1 ? 1.0 : uProjection == 2 ? 1.0 / cos(0.8 * lat) : cosLat * 1.1547005383793;
+  vec3 at = toScreen(p);
+  at.xy += vec2(dot(offset, east) / cosLat * uPlaneKx, dot(offset, cross(p, east)) * stretch) / uPlanePerPx;
+  return at;
+}
+
+vec4 toClip(vec2 px) { return vec4(px / (0.5 * uViewSize), 0.0, 1.0); }
+const vec4 HIDDEN = vec4(2.0, 2.0, 2.0, 1.0);
+`;
+
+/** Sunlight on things that lie on the surface, matching the surface itself. */
+export const DAYLIGHT = /* glsl */ `
+uniform vec3 uSun;
+uniform float uSunlight;
+float daylight(vec3 p) {
+  float day = smoothstep(-0.12, 0.22, dot(p, uSun));
+  return mix(1.0, mix(uProjection == 0 ? 0.075 : 0.38, 1.0, day), uSunlight);
+}
+`;

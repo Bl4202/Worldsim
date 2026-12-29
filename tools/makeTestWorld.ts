@@ -1,9 +1,10 @@
-/** Makes a small world in TWC's format: node tools/makeTestWorld.ts out.twc [width] [seed] */
+/** Makes a small world in TWC's format: node tools/makeTestWorld.ts out.twc [width] [seed] [nations] */
 import { writeFileSync } from 'node:fs';
 import { latOfRow, lonLatToVec, lonOfColumn } from '../src/shared/geo.ts';
 import { fbm3 } from '../src/shared/noise.ts';
 import { Rng } from '../src/shared/rng.ts';
 import type { NumberArray, TwcLayer } from '../src/import/twcReader.ts';
+import { testNations } from './testNations.ts';
 import { encryptTwc, writeZip, type ZipInput } from './twcWriter.ts';
 
 export interface TestWorldOptions {
@@ -11,12 +12,19 @@ export interface TestWorldOptions {
   seed?: number;
   /** Bytes per encrypted chunk. Small values test files with many chunks. */
   chunkSize?: number;
+  /** With nations, the world has every layer of a finished one. Its cells are 10 km wide, as in full-size worlds. */
+  nations?: number;
 }
 
 const MONTHS = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'];
 const MONTH_DAYS = [31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31];
 
-export async function makeTestWorld({ width = 256, seed = 1, chunkSize = 50_000 }: TestWorldOptions = {}): Promise<Uint8Array<ArrayBuffer>> {
+/** Adds a layer: its arrays, its other values, and what TWC also keeps about it in project.json. */
+export type AddLayer = (
+  type: string, name: string, arrays: Record<string, NumberArray>, data?: Record<string, unknown>, renamed?: Record<string, unknown>,
+) => void;
+
+export async function makeTestWorld({ width = 256, seed = 1, chunkSize = 50_000, nations = 0 }: TestWorldOptions = {}): Promise<Uint8Array<ArrayBuffer>> {
   const height = width / 2;
   const n = width * height;
   const rng = new Rng(`test world ${seed}`);
@@ -52,9 +60,10 @@ export async function makeTestWorld({ width = 256, seed = 1, chunkSize = 50_000 
 
   const files: ZipInput[] = [];
   const layers: TwcLayer[] = [];
-  const add = (type: string, name: string, arrays: Record<string, NumberArray>, data: Record<string, unknown>, deflate = false) => {
+  const add: AddLayer = (type, name, arrays, data = {}, renamed = {}) => {
     const id = `layer-${type}`;
-    layers.push({ id, type, name, visible: true, opacity: 1 });
+    const deflate = type === 'landscape';
+    layers.push({ id, type, name, visible: true, opacity: 1, ...renamed });
     const buffers: Record<string, { file: string; type: string }> = {};
     for (const [key, array] of Object.entries(arrays)) {
       buffers[key] = { file: `${key}.bin`, type: array.constructor.name };
@@ -67,11 +76,12 @@ export async function makeTestWorld({ width = 256, seed = 1, chunkSize = 50_000 
   add('smartTectonics', 'Smart Tectonics', { plateIdBuffer }, { plates: plates.map((p) => p.twc), plateSeeds, note: 'keys with "quotes", {braces} and [brackets]' });
   // TWC sometimes leaves a preview image in here as plain JSON, so the test world has one too.
   const previewImgData = Array.from({ length: 20_000 }, (_, i) => i % 256);
-  add('landscape', 'Landscape', { heightMap }, { previewImgData, params: { seaLevel: 0 } }, true);
+  add('landscape', 'Landscape', { heightMap }, { previewImgData, params: { seaLevel: 0 } });
+  if (nations > 0) testNations({ width, height, heightMap, count: nations, seed, add });
 
   const project = {
     worldName: `Test World ${seed}`,
-    planetDiameter: 12742,
+    planetDiameter: nations > 0 ? (width * 10) / Math.PI : 12742,
     axialTilt: 23.5,
     averageTemperature: 15,
     globalWetness: 1,
@@ -95,7 +105,7 @@ export async function makeTestWorld({ width = 256, seed = 1, chunkSize = 50_000 
 const text = (s: string) => new TextEncoder().encode(s);
 
 if (import.meta.main) {
-  const [out = 'test-world.twc', width = '1024', seed = '1'] = process.argv.slice(2);
-  writeFileSync(out, await makeTestWorld({ width: Number(width), seed: Number(seed), chunkSize: 1 << 20 }));
+  const [out = 'test-world.twc', width = '1024', seed = '1', nations = '0'] = process.argv.slice(2);
+  writeFileSync(out, await makeTestWorld({ width: Number(width), seed: Number(seed), nations: Number(nations), chunkSize: 1 << 20 }));
   console.log(`Wrote ${out}`);
 }

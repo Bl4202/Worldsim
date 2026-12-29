@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { BlobSource } from '../src/import/byteSource.ts';
 import { JsonPicker } from '../src/import/jsonPick.ts';
+import { loadNations } from '../src/import/nationData.ts';
 import { TwcFile } from '../src/import/twcReader.ts';
 import { loadTerrain } from '../src/import/worldData.ts';
 import { buildTerrain } from '../src/mapbuild/buildTerrain.ts';
@@ -62,6 +63,29 @@ describe('.twc reader', () => {
   });
 });
 
+describe('nations', () => {
+  it('are missing until TWC has made them', async () => {
+    expect(await loadNations(await open(await makeTestWorld({ width: 64 })))).toBeNull();
+  });
+
+  it('are read with their regions, cities and places', async () => {
+    const file = await open(await makeTestWorld({ width: 256, nations: 6 }));
+    const data = (await loadNations(file))!;
+    // TWC leaves gaps in its numbers.
+    expect(data.nations.map((n) => n.id)).toEqual([1, 2, 4, 5, 6, 7]);
+    expect(data.nations[1]).toMatchObject({ name: 'Old Harbour', government: 'kingdom' });
+    expect(data.regions.every((r) => data.nations.some((n) => n.id === r.nation))).toBe(true);
+    expect(data.cities[0]).toMatchObject({ name: 'New Name', nation: 1 });
+    expect(data.cities.filter((c) => c.tier === 4 || c.tier === 6)).toHaveLength(6);
+    for (const c of data.cities) expect(data.nationMap[rowOfLat(c.lat, 128) * 256 + columnOfLon(c.lon, 256)]).toBe(c.nation);
+    expect(data.places.map((p) => p.type)).toEqual(['ocean', 'ocean', 'sea', 'mountain', 'forest']);
+    expect(new Set(data.waters!.map)).toEqual(new Set([0, 1, 2, 3]));
+    expect(data.mountains).toBeNull();
+    expect(Object.keys(data.minerals)).toContain('iron');
+    expect((await loadTerrain(file)).steps.filter((s) => !s.present).map((s) => s.step)).toEqual(['Erosion']);
+  });
+});
+
 describe('JsonPicker', () => {
   const json = JSON.stringify({ skip: { a: [1, { b: '}' }] }, 'odd "key"': 1, want: { x: [1, 2, 'a,b]}'], y: null }, text: 'he said "hi" \\', n: -1.5e3, last: true });
 
@@ -93,10 +117,9 @@ describe('terrain build', () => {
     expect(stats.landShare).toBeLessThan(0.7);
     expect(stats.landmasses.reduce((sum, l) => sum + l.areaKm2, 0)).toBeCloseTo(stats.landKm2, 0);
     expect(stats.landmasses[0].areaKm2).toBeGreaterThanOrEqual(stats.landmasses.at(-1)!.areaKm2);
-    for (let i = 0; i < map.cells.length; i++) {
-      expect(map.cells[i] & 1).toBe(map.heightKm[i] > 0 ? 1 : 0);
-      expect(map.cells[i] >> 1).toBe(map.plateId![i]);
-    }
+    expect(map.heightHalf).toHaveLength(128 * 64);
+    for (let i = 0; i < map.heightKm.length; i += 7) expect(Math.abs(map.heightHalf[i] - map.heightKm[i])).toBeLessThan(0.01);
+    expect(map.ground).toHaveLength(128 * 64 * 4);
     map.plates.forEach((plate, id) => {
       const [lon, lat] = vecToLonLat(...plate.center);
       expect(map.plateId![rowOfLat(lat, map.height) * map.width + columnOfLon(lon, map.width)]).toBe(id);

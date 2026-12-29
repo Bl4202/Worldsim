@@ -1,0 +1,169 @@
+import * as THREE from 'three';
+import type { CityInfo } from '../mapbuild/gameWorld.ts';
+import { lonLatToVec } from '../shared/geo.ts';
+import type { GlyphAtlas, IconId } from './glyphAtlas.ts';
+import { letterQuads } from './mapNames.ts';
+import { MapView, TAN_HALF_FOV } from './mapView.ts';
+import { LABEL_VERTEX, LETTER_FRAGMENT } from './shaders/overlay.ts';
+
+interface CityLook {
+  icon: IconId;
+  /** Size of the mark and the letters in screen pixels. */
+  mark: number;
+  text: number;
+  /** The city appears when a pixel covers fewer km than this. */
+  fromKm: number;
+}
+
+/** How cities look, by TWC's city class. */
+const LOOKS: readonly CityLook[] = [
+  { icon: 'village', mark: 9, text: 10.5, fromKm: 1.3 },
+  { icon: 'town', mark: 10, text: 11, fromKm: 2.4 },
+  { icon: 'city', mark: 10, text: 11.5, fromKm: 4 },
+  { icon: 'city', mark: 11.5, text: 12, fromKm: 6 },
+  { icon: 'capital', mark: 13, text: 12.5, fromKm: 11 },
+  { icon: 'city', mark: 13, text: 13, fromKm: 12 },
+  { icon: 'capital', mark: 15, text: 13.5, fromKm: 13 },
+  { icon: 'village', mark: 9, text: 10.5, fromKm: 1.3 },
+];
+const MOST_LABELS = 170;
+const MOST_LETTERS = 6000;
+const FADE_MS = 140;
+const INK = [1, 0.985, 0.94];
+const CAPITAL_INK = [1, 0.86, 0.5];
+
+/** City marks and names. More appear as you zoom in, and names never cover each other. */
+export class CityLabels {
+  readonly mesh: THREE.Mesh<THREE.InstancedBufferGeometry, THREE.RawShaderMaterial>;
+  private readonly atlas: GlyphAtlas;
+  private readonly cities: { vec: [number, number, number]; name: string; look: CityLook; width: number }[];
+  /** How visible each city's mark and name are now, from 0 to 1. */
+  private readonly markShown: Float32Array;
+  private readonly nameShown: Float32Array;
+  private readonly buffers: Record<'center' | 'pen' | 'cell' | 'look', THREE.InstancedBufferAttribute>;
+  private last = 0;
+
+  constructor(atlas: GlyphAtlas, cities: CityInfo[], uniforms: Record<string, THREE.IUniform>) {
+    this.atlas = atlas;
+    const rank = [0, 1, 2, 3, 5, 4, 6, 0];
+    this.cities = [...cities]
+      .sort((a, b) => rank[b.tier] - rank[a.tier] || b.score - a.score)
+      .map((c) => ({ vec: lonLatToVec(c.lon, c.lat), name: c.name, look: LOOKS[c.tier] ?? LOOKS[0], width: atlas.width('place', c.name) }));
+    this.markShown = new Float32Array(cities.length);
+    this.nameShown = new Float32Array(cities.length);
+    const buffer = (size: number) => new THREE.InstancedBufferAttribute(new Float32Array(MOST_LETTERS * size), size).setUsage(THREE.DynamicDrawUsage);
+    this.buffers = { center: buffer(3), pen: buffer(3), cell: buffer(2), look: buffer(4) };
+    const geometry = letterQuads();
+    for (const [key, b] of Object.entries(this.buffers)) geometry.setAttribute(key, b);
+    const material = new THREE.RawShaderMaterial({
+      glslVersion: THREE.GLSL3, vertexShader: LABEL_VERTEX, fragmentShader: LETTER_FRAGMENT,
+      depthTest: false, depthWrite: false, transparent: true,
+      blending: THREE.CustomBlending, blendSrc: THREE.OneFactor, blendDst: THREE.OneMinusSrcAlphaFactor,
+      uniforms: { ...uniforms, uAtlas: { value: atlas.texture }, uBox: { value: atlas.box }, uCellUv: { value: atlas.cellUv } },
+    });
+    this.mesh = new THREE.Mesh(geometry, material);
+    this.mesh.frustumCulled = false;
+    this.mesh.renderOrder = 5;
+  }
+
+  /** Chooses which cities to show in this view. Returns true while some are still fading in or out. */
+  update(view: MapView, strength: number, now: number): boolean {
+    const change = Math.min(1, Math.max(0, now - this.last) / FADE_MS);
+    this.last = now;
+    const project = quickProjector(view);
+    const taken: [x0: number, y0: number, x1: number, y1: number][] = [];
+    const clear = (x0: number, y0: number, x1: number, y1: number) => taken.every((t) => x0 >= t[2] || x1 <= t[0] || y0 >= t[3] || y1 <= t[1]);
+    let letters = 0;
+    let labels = 0;
+    let fading = false;
+    const move = (shown: Float32Array, i: number, to: number) => {
+      const d = to - shown[i];
+      shown[i] = Math.abs(d) <= change ? to : shown[i] + Math.sign(d) * change;
+      if (shown[i] !== to) fading = true;
+      return shown[i];
+    };
+    const { center, pen, cell, look } = this.buffers;
+    const put = (vec: readonly number[], glyph: { u: number; v: number }, x: number, y: number, size: number, color: readonly number[], alpha: number) => {
+      if (letters >= MOST_LETTERS) return;
+      center.array.set(vec, letters * 3);
+      pen.array.set([x, y, size], letters * 3);
+      cell.array.set([glyph.u, glyph.v], letters * 2);
+      look.array.set([color[0], color[1], color[2], alpha], letters * 4);
+      letters++;
+    };
+
+    for (let i = 0; i < this.cities.length; i++) {
+      const c = this.cities[i];
+      const wanted = strength > 0 && view.kmPerPx < c.look.fromKm;
+      if (!wanted && this.markShown[i] === 0) continue;
+      const at = project(c.vec);
+      const m = c.look.mark;
+      if (!at || at[0] < -160 || at[1] < -20 || at[0] > view.width + 20 || at[1] > view.height + 20) {
+        this.markShown[i] = this.nameShown[i] = 0;
+        continue;
+      }
+      const [x, y] = at;
+      const showMark = wanted && clear(x - m * 0.35, y - m * 0.35, x + m * 0.35, y + m * 0.35);
+      const mark = move(this.markShown, i, showMark ? 1 : 0);
+      const [w, h] = [c.width * c.look.text, c.look.text];
+      const left = x + m * 0.5 + 2;
+      const showName = showMark && labels < MOST_LABELS && clear(left - 3, y - h * 0.7, left + w + 3, y + h * 0.7);
+      if (showMark) taken.push([x - m * 0.5, y - m * 0.5, x + m * 0.5, y + m * 0.5]);
+      if (showName) {
+        taken.push([left - 3, y - h * 0.7, left + w + 3, y + h * 0.7]);
+        labels++;
+      }
+      const name = move(this.nameShown, i, showName ? 1 : 0);
+      const color = c.look.icon === 'capital' ? CAPITAL_INK : INK;
+      if (mark > 0) put(c.vec, this.atlas.glyph('icon', c.look.icon), -m / 2, -m / 2, m, color, mark * strength);
+      if (name <= 0) continue;
+      let at_ = left - x;
+      let before = '';
+      for (const letter of c.name) {
+        const glyph = this.atlas.glyph('place', letter);
+        if (before) at_ += this.atlas.kerning('place', before, letter) * c.look.text;
+        put(c.vec, glyph, at_, -h * 0.34, c.look.text, INK, name * strength);
+        at_ += glyph.advance * c.look.text;
+        before = letter;
+      }
+    }
+    this.mesh.geometry.instanceCount = letters;
+    for (const b of Object.values(this.buffers)) {
+      b.clearUpdateRanges();
+      b.addUpdateRange(0, letters * b.itemSize);
+      b.needsUpdate = true;
+    }
+    return fading;
+  }
+
+  dispose(): void {
+    this.mesh.geometry.dispose();
+    this.mesh.material.dispose();
+  }
+}
+
+/** The same as MapView.project for many places at once: screen pixels, or null behind the globe. */
+export function quickProjector(view: MapView): (vec: readonly number[]) => [number, number] | null {
+  const { eye, right, up } = view.basis();
+  const { width, height, flat } = view;
+  if (flat) {
+    const perPx = view.kmPerPx / view.radiusKm;
+    const middle = flat.yOf((view.lat * Math.PI) / 180);
+    const lon0 = (view.lon * Math.PI) / 180;
+    return ([x, y, z]) => {
+      const turn = Math.atan2(z, -x) - Math.PI - lon0;
+      const dLon = turn - 2 * Math.PI * Math.round(turn / (2 * Math.PI));
+      return [width / 2 + (dLon * flat.kx) / perPx, height / 2 - (flat.yOf(Math.asin(Math.max(-1, Math.min(1, y)))) - middle) / perPx];
+    };
+  }
+  const d = view.cameraDistance;
+  return ([x, y, z]) => {
+    const facing = x * eye[0] + y * eye[1] + z * eye[2];
+    if (facing <= 1 / d + 0.02) return null;
+    const scale = height / 2 / (TAN_HALF_FOV * (d - facing));
+    return [
+      width / 2 + (x * right[0] + y * right[1] + z * right[2]) * scale,
+      height / 2 - (x * up[0] + y * up[1] + z * up[2]) * scale,
+    ];
+  };
+}

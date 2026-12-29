@@ -41,7 +41,7 @@ export function StartScreen() {
             {error && <p className="error" role="alert">{error}</p>}
             <div className="cards">
               {worlds?.map((w) => (
-                <button type="button" key={w.name} className="card" onClick={() => loadWorld({ url: `/worlds/${encodeURIComponent(w.name)}`, name: w.name })}>
+                <button type="button" key={w.name} className="card" onClick={() => loadWorld({ ...w, url: `/worlds/${encodeURIComponent(w.name)}` })}>
                   <strong>{w.name.replace(/\.twc$/i, '')}</strong>
                   <span>{formatSize(w.size)} · saved {new Date(w.modified).toLocaleDateString(undefined, { day: 'numeric', month: 'short', year: 'numeric' })}</span>
                 </button>

@@ -25,13 +25,14 @@ export function LeftRail() {
   const tool = useApp((s) => s.tool);
   const guides = useApp((s) => s.guides);
   const ruler = useApp((s) => s.ruler);
+  const hasNations = useApp((s) => !!s.world?.game);
 
   return (
     <aside className="left">
       <Section title="Tools" icon="cursor">
         <h4 className="label">Select · measure</h4>
         <div className="grid2">
-          <Button icon="cursor" solid active={tool === 'inspect'} title="Click the map to pin a place and read its data"
+          <Button icon="cursor" solid active={tool === 'inspect'} title={hasNations ? 'Click the map to look at its states and nations' : 'Click the map to pin a place and read its data'}
             onClick={() => setApp({ tool: 'inspect' })}>Inspect</Button>
           <Button icon="ruler" solid active={tool === 'ruler'} title="Click two places to measure the distance between them"
             onClick={() => setApp({ tool: 'ruler', ruler: [] })}>Ruler</Button>
@@ -54,6 +55,7 @@ export function LeftRail() {
           <dt>W A S D</dt><dd>move</dd>
           <dt>Space</dt><dd>run or stop time</dd>
           <dt>Home</dt><dd>whole world</dd>
+          {hasNations && <><dt>Click</dt><dd>look at a state</dd><dt>Right-click</dt><dd>look at its nation</dd></>}
         </dl>
       </Section>
       <div className="spacer" />

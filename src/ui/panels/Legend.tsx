@@ -1,7 +1,11 @@
+import type { ReactNode } from 'react';
+import { isScale, SCALES, type ScaleId, TERRAIN_COLORS } from '../../app/mapModes.ts';
 import { useApp } from '../../app/store.ts';
+import { FAMILIES, familyOf } from '../../content/governments.ts';
 import { groundColor } from '../../mapbuild/groundColor.ts';
+import { TERRAINS } from '../../mapbuild/provinces.ts';
 import { areaColor, BOUNDARY_COLORS, LAND_STOPS, SEA_STOPS, type Stop } from '../../render/palette.ts';
-import { formatMeters } from '../format.ts';
+import { capitalize, formatMeters, formatNumber } from '../format.ts';
 
 /** Yearly temperature (°C) and rain (mm) that stand for each kind of land. */
 const LANDS: [string, number, number, number][] = [
@@ -19,14 +23,84 @@ const LANDS: [string, number, number, number][] = [
 export function Legend() {
   const mode = useApp((s) => s.mode);
   const plateLines = useApp((s) => s.overlays.plateLines.on);
+  const hasNations = useApp((s) => !!s.world?.game);
   return (
     <>
       <h2 className="label">Legend</h2>
+      {mode === 'political' && <p className="hint">Every nation has its own colour. It is strongest along the border.</p>}
+      {mode === 'states' && <p className="hint">Lighter and darker shades of a nation's colour show its states.</p>}
+      {isScale(mode) && <Amounts id={mode} />}
+      {mode === 'government' && <Governments />}
+      {mode === 'terrain' && <Terrains />}
       {mode === 'natural' && <LandKinds />}
       {mode === 'elevation' && <><Ramp title="Land" stops={LAND_STOPS} /><Ramp title="Sea depth" stops={SEA_STOPS} /></>}
       {mode === 'plates' && <Plates />}
       {plateLines && <Boundaries />}
+      {hasNations && <Signs />}
     </>
+  );
+}
+
+function Swatches({ title, children }: { title: string; children: ReactNode }) {
+  return <section className="section"><h3 className="label">{title}</h3><ul className="swatches">{children}</ul></section>;
+}
+
+function Amounts({ id }: { id: ScaleId }) {
+  const resource = useApp((s) => s.resource);
+  const { title, limits, colors, none } = SCALES[id];
+  return (
+    <Swatches title={id === 'resources' ? `${capitalize(resource)} mined per state` : title}>
+      {limits.map((from, i) => {
+        const next = limits[i + 1];
+        const to = id === 'industry' || id === 'resources' ? next - 1 : next;
+        return <li key={from}><i style={{ background: colors[i] }} />{next === undefined ? `${from} and more` : to === from ? from : `${from} to ${to}`}</li>;
+      })}
+      {limits[0] > 0 && <li><i className="blank" />{none}</li>}
+    </Swatches>
+  );
+}
+
+function Governments() {
+  const nations = useApp((s) => s.world!.game!.nations);
+  return (
+    <Swatches title="Governments">
+      {Object.entries(FAMILIES).map(([id, f]) => (
+        <li key={id}><i style={{ background: f.color }} />{f.name}<b>{nations.filter((n) => familyOf(n.government) === id).length}</b></li>
+      ))}
+    </Swatches>
+  );
+}
+
+function Terrains() {
+  const { land, terrain, areaKm2 } = useApp((s) => s.world!.game!.provinces);
+  const share = TERRAINS.map(() => 0);
+  let total = 0;
+  for (let p = 0; p < land; p++) {
+    share[terrain[p]] += areaKm2[p];
+    total += areaKm2[p];
+  }
+  return (
+    <Swatches title="Terrain, share of the land">
+      {TERRAINS.map((t, i) => share[i] > 0 && <li key={t}><i style={{ background: TERRAIN_COLORS[t] }} />{capitalize(t)}<b>{formatNumber((100 * share[i]) / total) === '0' ? '<1' : formatNumber((100 * share[i]) / total)}%</b></li>)}
+    </Swatches>
+  );
+}
+
+/** Borders and city marks, drawn the way the map draws them. */
+function Signs() {
+  return (
+    <section className="section">
+      <h3 className="label">Signs on the map</h3>
+      <ul className="swatches signs">
+        <li><svg viewBox="0 0 26 14"><path d="M0 7h26" strokeWidth="2.6" /></svg>Border of a nation</li>
+        <li><svg viewBox="0 0 26 14"><path d="M0 7h26" strokeWidth="1.3" opacity="0.75" /></svg>Border of a state</li>
+        <li><svg viewBox="0 0 26 14"><path d="M0 7h26" strokeWidth="0.8" opacity="0.5" /></svg>Border of a province or sea zone, close up</li>
+        <li><svg viewBox="0 0 26 14"><path className="capital" d="m13 1.4 1.7 3.7 4 .4-3 2.7.9 4L13 10.2l-3.6 2 .9-4-3-2.7 4-.4z" /></svg>Capital</li>
+        <li><svg viewBox="0 0 26 14"><circle cx="13" cy="7" r="4.6" /></svg>Large city</li>
+        <li><svg viewBox="0 0 26 14"><circle cx="13" cy="7" r="3.2" /></svg>Town</li>
+        <li><svg viewBox="0 0 26 14"><circle cx="13" cy="7" r="2.2" /></svg>Village</li>
+      </ul>
+    </section>
   );
 }
 

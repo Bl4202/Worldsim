@@ -14,12 +14,15 @@ const PROJECTIONS: { id: ProjectionId; name: string }[] = [
 const SPEED_NAMES: Record<number, string> = { 1: '1 h / s', 6: '6 h / s', 24: '1 day / s', 240: '10 days / s', 720: '30 days / s' };
 
 export function BottomBar() {
+  const sliders = useApp((s) => s.sliders);
   return (
     <footer className="bottom">
-      <div className="sliders">
-        <ViewSliders />
-        <TimeSliders />
-      </div>
+      {sliders && (
+        <div className="sliders">
+          <ViewSliders />
+          <TimeSliders />
+        </div>
+      )}
       <div className="controls">
         <div className="group">
           <Button title="Zoom out" onClick={() => getApp().map?.zoomBy(1.6)}>−</Button>
@@ -28,6 +31,7 @@ export function BottomBar() {
         </div>
         <ProjectionMenu />
         <Clock />
+        <Button icon="sliders" title={sliders ? 'Hide the sliders' : 'Show the sliders for view, season and time'} active={sliders} onClick={() => setApp({ sliders: !sliders })} />
       </div>
       <div className="status"><i /> Runs on this computer <b>WorldSim 0.1</b></div>
     </footer>
@@ -59,7 +63,7 @@ function TimeSliders() {
       <Slider label={`N: ${calendar.seasonName(day, true)} | S: ${calendar.seasonName(day, false)}`} tone="season"
         value={dayOfYear} min={0} max={calendar.yearLength - 1} step={1} ticks={[equinox, equinox + quarter, equinox + 2 * quarter, equinox + 3 * quarter - 1]}
         onChange={(v) => setApp({ day: calendar.dayOf(year, v, hour) })} />
-      <Slider label={`Time at longitude 0: ${formatHour(hour)} / ${calendar.dayHours} h`} tone="day"
+      <Slider label={`Time at longitude 0: ${formatHour(hour)}`} tone="day"
         value={hour} min={0} max={calendar.dayHours - 0.01} step={0.01} ticks={[0, 0.25, 0.5, 0.75, 1].map((t) => t * (calendar.dayHours - 0.01))}
         onChange={(v) => setApp({ day: calendar.dayOf(year, dayOfYear, v) })} />
     </>
