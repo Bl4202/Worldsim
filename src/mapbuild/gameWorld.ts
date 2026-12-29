@@ -5,7 +5,7 @@ import { type Endowment, measureEndowment } from './economy.ts';
 import { Grid, NONE } from './grid.ts';
 import { landQuality } from './landQuality.ts';
 import { buildLinks, LINK } from './links.ts';
-import { fitName, type NameShape, nameWidth } from './nameFit.ts';
+import { fitName, type FitOptions, type NameShape, nameWidth } from './nameFit.ts';
 import { nationColors, type Rgb } from './nationColors.ts';
 import { partition } from './partition.ts';
 import { labelPlaces, type NamedPlace } from './placeLabels.ts';
@@ -79,6 +79,8 @@ const CROWDED_KM2 = 8_000;
 const IMPORTANCE = [0, 1, 2, 3, 5, 4, 6, 0];
 const MAJOR_CITY = 3;
 const TYPICAL_WEALTH = 35;
+/** About how many screen pixels span a radian of the planet when capitals first show. */
+const CAPITAL_ZOOM = 600;
 const NATION_NAME = { min: 0.0036, max: 0.085, stretch: 2.1 };
 /** State names are written compactly and never lie steeply, so that they read as words. */
 const STATE_NAME = { min: 0.0016, max: 0.0085, stretch: 1, tilt: Math.PI / 4, curve: 0.5 };
@@ -145,7 +147,8 @@ export function buildGameWorld(terrain: TerrainData, data: NationData, progress:
     wealth: data.nationWealth && data.nationWealth[n.id] >= 0 ? data.nationWealth[n.id] : TYPICAL_WEALTH, label: null!,
   }));
   states.forEach((s, i) => {
-    s.label = placeStateName(cellsOf(largestPart(s.provinces, provinces, areaKm2).provinces), s.name, s.cities.map((c) => cities[c]), grid);
+    const room = cellsOf(largestPart(s.provinces, provinces, areaKm2).provinces);
+    s.label = fitClearOfCities(room, nameWidth(s.name, false), grid, STATE_NAME, s.cities.map((c) => cities[c]), 0.6);
     const nation = nations[s.nation];
     if (s.wealth < 0) s.wealth = nation?.wealth ?? 0;
     if (!nation) return;
@@ -156,12 +159,14 @@ export function buildGameWorld(terrain: TerrainData, data: NationData, progress:
     const nation = nations[cities[i].nation];
     if (nation && nation.capital < 0) nation.capital = i;
   }
-  nations.forEach((n) => {
+  nations.forEach((n, i) => {
     const all = n.states.flatMap((s) => states[s].provinces);
     const main = largestPart(all, provinces, areaKm2);
     // A nation of many islands gets one name across all of them.
     const scattered = main.areaKm2 < 0.55 * n.areaKm2;
-    n.label = fitName(cellsOf(scattered ? all : main.provinces), nameWidth(n.name, true), grid, { ...NATION_NAME, bridge: scattered });
+    // Its name keeps clear of the larger cities, which show while the name does.
+    const large = cities.filter((c) => c.nation === i && c.tier >= MAJOR_CITY && c.tier < 7);
+    n.label = fitClearOfCities(cellsOf(scattered ? all : main.provinces), nameWidth(n.name, true), grid, { ...NATION_NAME, bridge: scattered }, large, 0.75);
   });
   nationColors(nations.map((n) => n.name), nations.map((n) => n.areaKm2), nearbyNations(provinces, states, nations.length))
     .forEach((color, i) => (nations[i].color = color));
@@ -175,19 +180,24 @@ export function buildGameWorld(terrain: TerrainData, data: NationData, progress:
 }
 
 /**
- * Places a state's name clear of the marks and names of its cities, unless that would cost much of its size.
- * A state's name is about as large as a city's when both first show, and only grows as you come closer.
+ * Places a name clear of the marks and names of cities, unless that would cost much of its size: it must keep
+ * more than the share `keep` of the size it could have without the cities.
  */
-export function placeStateName(cells: number[], name: string, cities: Pick<CityInfo, 'name' | 'lon' | 'lat'>[], grid: Grid): NameShape {
-  const width = nameWidth(name, false);
-  const best = fitName(cells, width, grid, STATE_NAME);
+export function fitClearOfCities(
+  cells: number[], width: number, grid: Grid, options: FitOptions, cities: Pick<CityInfo, 'name' | 'lon' | 'lat'>[], keep: number,
+): NameShape {
+  const best = fitName(cells, width, grid, options);
   if (cities.length === 0) return best;
+  // A city's name is about as large as the letters of this name, or smaller, when the two first show together.
+  const letter = Math.min(best.size, 10 / CAPITAL_ZOOM);
   // A city's mark sits on its place, and its name is written to the right of it.
   const avoid = cities.map(({ lon, lat, name }) => ({
-    lon, lat, west: 0.6 * best.size, east: (0.75 + 0.5 * name.length) * best.size, south: 0.6 * best.size, north: 0.6 * best.size,
+    lon, lat, west: 0.6 * letter, east: (0.75 + 0.5 * name.length) * letter, south: 0.6 * letter, north: 0.6 * letter,
   }));
-  const clear = fitName(cells, width, grid, { ...STATE_NAME, avoid });
-  return clear.size > Math.max(STATE_NAME.min, 0.6 * best.size) ? clear : best;
+  // Moving aside must not turn the name more upright than it was, or than a gentle slope.
+  const tilt = Math.min(options.tilt ?? Math.PI / 2, Math.max(Math.abs(best.angle), Math.PI / 6) + 0.1);
+  const clear = fitName(cells, width, grid, { ...options, avoid, tilt });
+  return clear.size > Math.max(options.min, keep * best.size) ? clear : best;
 }
 
 /** Random bumps of about 1, so that borders on plains wander a little. */

@@ -160,7 +160,7 @@ export function mapStyle(s: AppState, modeId: MapModeId = s.mode): MapStyle {
     areas: mode.base === 'areas' ? areaColors(s, modeId) : null,
     glow: mode.glow ?? 0,
     borders: strength('borders'),
-    names: { nations: mode.names === 'nations' ? names : 0, nature: mode.names === 'nature' ? names : 0, darkInk: !mode.nationColors },
+    names: { nations: mode.names === 'nations' ? names : 0, nature: mode.names === 'nature' ? names : 0 },
     cities: strength('cities'),
     rivers: strength('rivers'),
     // Shading changes how light a colour looks, so maps that show amounts keep it faint.

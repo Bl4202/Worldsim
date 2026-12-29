@@ -13,16 +13,14 @@ export interface MapMode {
   base: MapStyle['base'];
   /** Whose names are on the map: those of nations and states, or those of mountains, deserts and forests. */
   names: 'nations' | 'nature';
-  /** The land is painted in the colours of its nations. */
-  nationColors?: boolean;
   /** Strength of the coloured band along national borders. */
   glow?: number;
   needsNations?: boolean;
 }
 
 const MODES = [
-  { id: 'political', name: 'Political', tag: 'Nations', base: 'areas', names: 'nations', nationColors: true, glow: 1, needsNations: true },
-  { id: 'states', name: 'States', tag: 'Nations', base: 'areas', names: 'nations', nationColors: true, needsNations: true },
+  { id: 'political', name: 'Political', tag: 'Nations', base: 'areas', names: 'nations', glow: 1, needsNations: true },
+  { id: 'states', name: 'States', tag: 'Nations', base: 'areas', names: 'nations', needsNations: true },
   { id: 'government', name: 'Government', tag: 'Nations', base: 'areas', names: 'nations', glow: 0.5, needsNations: true },
   { id: 'population', name: 'Population', tag: 'People', base: 'areas', names: 'nations', needsNations: true },
   { id: 'wealth', name: 'Wealth', tag: 'Economy', base: 'areas', names: 'nations', needsNations: true },

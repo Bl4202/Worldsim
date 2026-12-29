@@ -134,7 +134,7 @@ export class GameMap {
 
   picture(style: Partial<MapStyle>): string {
     const guides = { equator: false, tropics: false, polar: false, grid: false };
-    const plain = { base: 'natural', areas: null, glow: 0, borders: 0, names: { nations: 0, nature: 0, darkInk: false }, cities: 0, rivers: 0, relief: 1, plateLines: 0, sunlight: 0, guides } as const;
+    const plain = { base: 'natural', areas: null, glow: 0, borders: 0, names: { nations: 0, nature: 0 }, cities: 0, rivers: 0, relief: 1, plateLines: 0, sunlight: 0, guides } as const;
     return this.renderer.picture(this.view, { ...plain, ...style });
   }
 

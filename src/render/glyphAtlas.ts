@@ -2,11 +2,12 @@ import * as THREE from 'three';
 
 export type FontId = 'nation' | 'place' | 'water' | 'icon';
 
-/** Fonts that every Mac has, with stand-ins for other computers. */
+/** Futura, which every Mac has, with stand-ins for other computers. */
+const FACE = '"Futura", "Century Gothic", "Avenir Next", sans-serif';
 const FONTS: Record<Exclude<FontId, 'icon'>, string> = {
-  nation: '600 {}px "Avenir Next", "Segoe UI", "Helvetica Neue", sans-serif',
-  place: '600 {}px "Avenir Next", "Segoe UI", "Helvetica Neue", sans-serif',
-  water: 'italic 400 {}px "Hoefler Text", Georgia, "Times New Roman", serif',
+  nation: `700 {}px ${FACE}`,
+  place: `500 {}px ${FACE}`,
+  water: `italic 500 {}px ${FACE}`,
 };
 /** Marks for cities, drawn like letters. */
 export type IconId = 'capital' | 'city' | 'town' | 'village';

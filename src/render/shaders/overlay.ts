@@ -61,27 +61,33 @@ in vec3 center, along, up;     // place of the letter, and one letter height alo
 in vec2 cell;                  // the letter in the atlas
 in vec4 look;                  // colour and strength
 in vec4 info;                  // letter height in radians, kind of name, half the letter's width, letter height of the state's nation
-uniform vec4 uFade[5];         // letter heights in screen pixels where each kind fades in and out
+in vec3 mid;                   // middle of the whole name
+uniform vec2 uSize[5];         // for each kind: how much smaller it is drawn, and its largest letter height in screen pixels
+uniform vec2 uRange[5];        // letter heights in screen pixels between which each kind shows
+uniform vec2 uHandover;        // a nation's name makes way for its states' from this letter height, or this many pixels per radian
+uniform float uLeast;          // large names are not drawn with letters smaller than this on screen
 uniform float uShow[5];
 uniform float uPxPerRad;
-uniform bool uDarkInk;         // names of nations and states in dark ink, for maps that are not in their colours
 uniform float uHalo;
 out vec2 vUv;
 out vec4 vLook;
 flat out float vHalo;          // strength of the soft edge around letters
 // Coming closer, the name of a nation makes way for those of its states.
-float nationGone(float size) {
-  return max(smoothstep(42.0, 66.0, size * uPxPerRad), smoothstep(3200.0, 5600.0, uPxPerRad));
+bool nationGone(float size) {
+  return size * uPxPerRad >= uHandover.x || uPxPerRad >= uHandover.y;
 }
 void main() {
   int kind = int(info.y);
   float px = info.x * uPxPerRad;
-  vec4 fade = uFade[kind];
-  vec3 at = toScreen(center);
-  float alpha = look.a * uShow[kind] * smoothstep(fade.x, fade.y, px) * (1.0 - smoothstep(fade.z, fade.w, px));
-  // One after the other, so that they are not both half visible on the same spot.
-  if (kind == 0) alpha *= 1.0 - smoothstep(0.0, 0.55, nationGone(info.x));
-  if (kind == 1) alpha *= smoothstep(0.45, 1.0, nationGone(info.w));
+  // Large names are drawn smaller around their middle; small ones keep their size so that they can be read.
+  // MapNames.eachLetter works out the same sizes and places.
+  float k = max(min(uSize[kind].x, uSize[kind].y / px), min(1.0, uLeast / px));
+  vec3 place = normalize(mix(mid, center, k));
+  vec3 at = toScreen(place);
+  float alpha = look.a * uShow[kind] * step(uRange[kind].x, px) * step(px, uRange[kind].y);
+  // A clean switch, so that no zoom shows both, or names that are half there.
+  if (kind == 0 && nationGone(info.x)) alpha = 0.0;
+  if (kind == 1 && !nationGone(info.w)) alpha = 0.0;
   if (uProjection == 0) alpha *= smoothstep(0.03, 0.2, at.z);
   if (alpha < 0.004 || at.z <= 0.0) {
     gl_Position = HIDDEN;
@@ -89,11 +95,10 @@ void main() {
   }
   vec2 em = uBox.xy + position.xy * uBox.z - vec2(info.z, 0.0);
   vUv = cell + position.xy * uCellUv;
-  bool dark = uDarkInk && kind < 2;
-  vLook = vec4(dark ? vec3(0.08, 0.07, 0.09) : look.rgb, alpha);
-  // State names are small, so they need a crisp edge.
-  vHalo = kind == 1 ? 1.5 : (dark ? 1.4 : uHalo);
-  gl_Position = toClip(toScreenNear(center, along * em.x + up * em.y).xy);
+  vLook = vec4(look.rgb, alpha);
+  // Names of nations and states need a crisp edge.
+  vHalo = kind <= 1 ? 1.15 : uHalo;
+  gl_Position = toClip(toScreenNear(place, (along * em.x + up * em.y) * k).xy);
 }
 `;
 

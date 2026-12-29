@@ -24,8 +24,8 @@ export interface MapStyle {
   /** Coloured band along national borders. */
   glow: number;
   borders: number;
-  /** Names of nations and states, or of mountains, deserts and forests. Dark ink suits maps that are not in national colours. */
-  names: { nations: number; nature: number; darkInk: boolean };
+  /** Names of nations and states, or of mountains, deserts and forests. */
+  names: { nations: number; nature: number };
   cities: number;
   rivers: number;
   relief: number;
@@ -282,7 +282,7 @@ export class MapRenderer {
     this.names?.setShow({
       nation: style.names.nations, state: style.names.nations, land: style.names.nature,
       water: Math.max(style.names.nations, style.names.nature), lake: Math.max(style.names.nations, style.names.nature),
-    }, style.names.darkInk);
+    });
     this.stars.visible = !view.flat;
     this.starsMaterial.uniforms.uAspect.value = view.width / view.height;
     this.starsMaterial.uniforms.uLimb.value = Math.sqrt(1 - 1 / view.cameraDistance ** 2);
@@ -293,7 +293,7 @@ export class MapRenderer {
     this.gl.setPixelRatio(pixelRatio);
     this.gl.setSize(view.width, view.height, false);
     this.apply(view, style, sun, pixelRatio, highlight);
-    const fading = this.cities?.update(view, style.cities, now) ?? false;
+    const fading = this.cities?.update(view, style.cities, now, this.names) ?? false;
     this.gl.render(this.scene, this.camera);
     return fading;
   }

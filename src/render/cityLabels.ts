@@ -2,7 +2,7 @@ import * as THREE from 'three';
 import type { CityInfo } from '../mapbuild/gameWorld.ts';
 import { lonLatToVec } from '../shared/geo.ts';
 import type { GlyphAtlas, IconId } from './glyphAtlas.ts';
-import { letterQuads } from './mapNames.ts';
+import { letterQuads, type MapNames } from './mapNames.ts';
 import { MapView, TAN_HALF_FOV } from './mapView.ts';
 import { LABEL_VERTEX, LETTER_FRAGMENT } from './shaders/overlay.ts';
 
@@ -31,6 +31,38 @@ const MOST_LETTERS = 6000;
 const FADE_MS = 140;
 const INK = [1, 0.985, 0.94];
 const CAPITAL_INK = [1, 0.86, 0.5];
+/** City names are a little see-through, like the other names. */
+const NAME_ALPHA = 0.9;
+/** No city shows while a pixel covers more km than this. */
+const FIRST_FROM_KM = Math.max(...LOOKS.map((l) => l.fromKm));
+
+/** A rectangle on the screen: left, top, right, bottom. */
+export type Box = [x0: number, y0: number, x1: number, y1: number];
+
+const clearOf = ([x0, y0, x1, y1]: Box, boxes: readonly Box[]) => boxes.every((b) => x0 >= b[2] || x1 <= b[0] || y0 >= b[3] || y1 <= b[1]);
+const nameBox = (left: number, middle: number, width: number, height: number): Box =>
+  [left - 3, middle - height * 0.7, left + width + 3, middle + height * 0.7];
+
+/**
+ * Where the name of a city goes: right of its mark. If the name of a nation or state is written there, it moves
+ * to the left, below, above or to a corner. Returns its left edge and middle, or null if it has to be left out.
+ * Other cities leave no choice: a name whose own place they have taken is left out, so as not to crowd the map.
+ */
+export function nameSpot(
+  x: number, y: number, mark: number, width: number, height: number, cities: readonly Box[], names: readonly Box[],
+): [left: number, middle: number] | null {
+  const beside = mark / 2 + 2;
+  const over = mark / 2 + height * 0.7 + 1;
+  const spots: [number, number][] = [
+    [x + beside, y], [x - beside - width, y], [x - width / 2, y + over], [x - width / 2, y - over],
+    [x, y + over], [x, y - over], [x - width, y + over], [x - width, y - over],
+  ];
+  if (!clearOf(nameBox(...spots[0], width, height), cities)) return null;
+  return spots.find((s) => {
+    const box = nameBox(...s, width, height);
+    return clearOf(box, cities) && clearOf(box, names);
+  }) ?? null;
+}
 
 /** City marks and names. More appear as you zoom in, and names never cover each other. */
 export class CityLabels {
@@ -40,6 +72,8 @@ export class CityLabels {
   /** How visible each city's mark and name are now, from 0 to 1. */
   private readonly markShown: Float32Array;
   private readonly nameShown: Float32Array;
+  /** Where each city's name last stood, from the city, so that it fades out in the same place. */
+  private readonly nameAt: Float32Array;
   private readonly buffers: Record<'center' | 'pen' | 'cell' | 'look', THREE.InstancedBufferAttribute>;
   private last = 0;
 
@@ -51,6 +85,7 @@ export class CityLabels {
       .map((c) => ({ vec: lonLatToVec(c.lon, c.lat), name: c.name, look: LOOKS[c.tier] ?? LOOKS[0], width: atlas.width('place', c.name) }));
     this.markShown = new Float32Array(cities.length);
     this.nameShown = new Float32Array(cities.length);
+    this.nameAt = new Float32Array(cities.length * 2);
     const buffer = (size: number) => new THREE.InstancedBufferAttribute(new Float32Array(MOST_LETTERS * size), size).setUsage(THREE.DynamicDrawUsage);
     this.buffers = { center: buffer(3), pen: buffer(3), cell: buffer(2), look: buffer(4) };
     const geometry = letterQuads();
@@ -67,12 +102,20 @@ export class CityLabels {
   }
 
   /** Chooses which cities to show in this view. Returns true while some are still fading in or out. */
-  update(view: MapView, strength: number, now: number): boolean {
+  update(view: MapView, strength: number, now: number, names: MapNames | null): boolean {
     const change = Math.min(1, Math.max(0, now - this.last) / FADE_MS);
     this.last = now;
     const project = quickProjector(view);
-    const taken: [x0: number, y0: number, x1: number, y1: number][] = [];
-    const clear = (x0: number, y0: number, x1: number, y1: number) => taken.every((t) => x0 >= t[2] || x1 <= t[0] || y0 >= t[3] || y1 <= t[1]);
+    const taken: Box[] = [];
+    // City names stay off the names of nations and states.
+    const written: Box[] = [];
+    if (strength > 0 && view.kmPerPx < FIRST_FROM_KM) {
+      names?.eachLetter(view.radiusKm / view.groundKmPerPx, (place, reach) => {
+        const at = project(place);
+        if (!at || at[0] < -200 || at[1] < -40 || at[0] > view.width + 200 || at[1] > view.height + 40) return;
+        written.push([at[0] - reach, at[1] - reach, at[0] + reach, at[1] + reach]);
+      });
+    }
     let letters = 0;
     let labels = 0;
     let fading = false;
@@ -103,26 +146,27 @@ export class CityLabels {
         continue;
       }
       const [x, y] = at;
-      const showMark = wanted && clear(x - m * 0.35, y - m * 0.35, x + m * 0.35, y + m * 0.35);
+      const showMark = wanted && clearOf([x - m * 0.35, y - m * 0.35, x + m * 0.35, y + m * 0.35], taken);
       const mark = move(this.markShown, i, showMark ? 1 : 0);
       const [w, h] = [c.width * c.look.text, c.look.text];
-      const left = x + m * 0.5 + 2;
-      const showName = showMark && labels < MOST_LABELS && clear(left - 3, y - h * 0.7, left + w + 3, y + h * 0.7);
+      const spot = showMark && labels < MOST_LABELS ? nameSpot(x, y, m, w, h, taken, written) : null;
       if (showMark) taken.push([x - m * 0.5, y - m * 0.5, x + m * 0.5, y + m * 0.5]);
-      if (showName) {
-        taken.push([left - 3, y - h * 0.7, left + w + 3, y + h * 0.7]);
+      if (spot) {
+        taken.push(nameBox(spot[0], spot[1], w, h));
+        // Letters are placed upwards from the city, but the screen counts downwards.
+        this.nameAt.set([spot[0] - x, y - spot[1]], i * 2);
         labels++;
       }
-      const name = move(this.nameShown, i, showName ? 1 : 0);
+      const name = move(this.nameShown, i, spot ? 1 : 0);
       const color = c.look.icon === 'capital' ? CAPITAL_INK : INK;
       if (mark > 0) put(c.vec, this.atlas.glyph('icon', c.look.icon), -m / 2, -m / 2, m, color, mark * strength);
       if (name <= 0) continue;
-      let at_ = left - x;
+      let at_ = this.nameAt[i * 2];
       let before = '';
       for (const letter of c.name) {
         const glyph = this.atlas.glyph('place', letter);
         if (before) at_ += this.atlas.kerning('place', before, letter) * c.look.text;
-        put(c.vec, glyph, at_, -h * 0.34, c.look.text, INK, name * strength);
+        put(c.vec, glyph, at_, this.nameAt[i * 2 + 1] - h * 0.34, c.look.text, INK, name * strength * NAME_ALPHA);
         at_ += glyph.advance * c.look.text;
         before = letter;
       }
