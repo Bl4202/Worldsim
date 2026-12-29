@@ -5,7 +5,7 @@ export type FontId = 'nation' | 'place' | 'water' | 'icon';
 /** Futura, which every Mac has, with stand-ins for other computers. */
 const FACE = '"Futura", "Century Gothic", "Avenir Next", sans-serif';
 const FONTS: Record<Exclude<FontId, 'icon'>, string> = {
-  nation: `700 {}px ${FACE}`,
+  nation: `500 {}px ${FACE}`,
   place: `500 {}px ${FACE}`,
   water: `italic 500 {}px ${FACE}`,
 };

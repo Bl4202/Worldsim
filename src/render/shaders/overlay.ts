@@ -95,9 +95,11 @@ void main() {
   }
   vec2 em = uBox.xy + position.xy * uBox.z - vec2(info.z, 0.0);
   vUv = cell + position.xy * uCellUv;
-  vLook = vec4(look.rgb, alpha);
-  // Names of nations and states need a crisp edge.
-  vHalo = kind <= 1 ? 1.15 : uHalo;
+  // Names of nations and states need a crisp edge. A nation's large letters are drawn lighter, but its small
+  // ones keep a firmer edge and more colour, so that they can still be read.
+  float small = 1.0 - smoothstep(10.0, 16.0, k * px);
+  vLook = vec4(look.rgb, kind == 0 ? alpha * (1.0 + 0.14 * small) : alpha);
+  vHalo = kind == 0 ? 0.9 + 0.25 * small : kind == 1 ? 1.15 : uHalo;
   gl_Position = toClip(toScreenNear(place, (along * em.x + up * em.y) * k).xy);
 }
 `;
