@@ -19,7 +19,7 @@ function flyToSize(lon: number, lat: number, length: number): void {
 }
 
 export function showNation(nation: number, fly = true): void {
-  const info = getApp().world?.game?.nations[nation];
+  const info = getApp().game?.nations[nation];
   if (!info) return;
   setApp({ selection: { nation, state: -1 }, panel: 'nation' });
   // Its name already lies along the main part of the nation, so it tells where that is and how long.
@@ -27,14 +27,14 @@ export function showNation(nation: number, fly = true): void {
 }
 
 export function showState(state: number, fly = true): void {
-  const info = getApp().world?.game?.states[state];
+  const info = getApp().game?.states[state];
   if (!info) return;
   setApp({ selection: { nation: ownerOf(state), state }, panel: 'state' });
   if (fly) flyToSize(info.label.lon, info.label.lat, Math.sqrt(info.areaKm2) / getApp().world!.radiusKm);
 }
 
 export function showCity(city: number): void {
-  const info = getApp().world?.game?.cities[city];
+  const info = getApp().game?.cities[city];
   if (!info) return;
   showState(info.state, false);
   flyTo(info.lon, info.lat, 1.6);
@@ -46,27 +46,27 @@ export function showPlace({ lon, lat, length }: NamedPlace): void {
 
 /** Position of the nation that owns a state, or -1. */
 export function ownerOf(state: number): number {
-  const game = getApp().world?.game;
+  const game = getApp().game;
   const nation = game?.states[state]?.nation ?? -1;
   return game && nation < game.nations.length ? nation : -1;
 }
 
 /** The state of a land province, or -1 for water, the sky and worlds without nations. */
 export function stateAt(province: number | null): number {
-  const provinces = getApp().world?.game?.provinces;
+  const provinces = getApp().game?.provinces;
   return provinces && province !== null && province < provinces.land ? provinces.state[province] : -1;
 }
 
 /** Left click looks at a state, right click at its nation. The data panel and the ruler use clicks for themselves. */
 export function clickMap(place: Place, province: number | null, button: 'left' | 'right'): void {
-  const { tool, ruler, world, panel } = getApp();
+  const { tool, ruler, game, panel } = getApp();
   if (tool === 'ruler') {
     if (button === 'left') setApp({ ruler: ruler.length === 1 ? [ruler[0], place] : [place] });
     return;
   }
   const state = stateAt(province);
   const nation = ownerOf(state);
-  if (!world?.game) {
+  if (!game) {
     setApp({ pin: place, panel: 'data' });
   } else if (button === 'left' && panel === 'data') {
     setApp({ pin: place, selection: { nation, state } });

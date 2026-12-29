@@ -15,7 +15,7 @@ describe('the names of nations and states', () => {
   const names = new MapNames(atlas, {});
   names.setWorld({
     places: [],
-    nations: [{ name: 'Wide', label: room(0.04, 0.08) }],
+    nations: [{ name: 'Wide', states: [0], label: room(0.04, 0.08) }],
     states: [{ name: 'Narrower', nation: 0, label: room(0.01, 0.07) }],
   } as unknown as GameWorld);
   const lettersAt = (pxPerRad: number) => {

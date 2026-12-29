@@ -1,5 +1,5 @@
 import type { ReactNode } from 'react';
-import { getApp, type Place, setApp, useApp } from '../../app/store.ts';
+import { getApp, lightDay, type Place, setApp, useApp } from '../../app/store.ts';
 import type { WorldMap } from '../../mapbuild/buildTerrain.ts';
 import { plateDrift } from '../../mapbuild/plates.ts';
 import { formatHour } from '../../shared/calendar.ts';
@@ -20,7 +20,7 @@ export function WorldData({ world }: { world: WorldMap }) {
   const pin = useApp((s) => s.pin);
   const hover = useApp((s) => s.hover);
   const pinName = useApp((s) => s.pinName);
-  const day = useApp((s) => s.day);
+  const day = useApp(lightDay);
   const calendar = useApp((s) => s.calendar)!;
 
   const cells = (read: (place: Place) => ReactNode) => (

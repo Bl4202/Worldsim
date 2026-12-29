@@ -40,10 +40,10 @@ export interface Economy {
 
 /** Values at known years; the years between follow by even growth. */
 type Timeline = readonly (readonly [year: number, value: number])[];
-const PEOPLE: Timeline = [[1850, 0.57], [1885, 0.68], [1914, 0.82], [1936, 1], [1950, 1.15], [1970, 1.68], [1985, 2.2], [2010, 3.16], [2035, 4.05], [2050, 4.4]];
+export const PEOPLE: Timeline = [[1850, 0.57], [1885, 0.68], [1914, 0.82], [1936, 1], [1950, 1.15], [1970, 1.68], [1985, 2.2], [2010, 3.16], [2035, 4.05], [2050, 4.4]];
 const IN_CITIES: Timeline = [[1850, 0.045], [1900, 0.09], [1936, 0.13], [1970, 0.2], [2010, 0.28], [2050, 0.34]];
-const FACTORIES: Timeline = [[1850, 130], [1885, 280], [1914, 560], [1936, 1000], [1950, 1250], [1985, 2200], [2010, 3000], [2050, 3900]];
-const MINED: Timeline = [[1850, 0.12], [1885, 0.3], [1914, 0.7], [1936, 1], [1950, 1.25], [1985, 2], [2010, 2.6], [2050, 3]];
+export const FACTORIES: Timeline = [[1850, 130], [1885, 280], [1914, 560], [1936, 1000], [1950, 1250], [1985, 2200], [2010, 3000], [2050, 3900]];
+export const MINED: Timeline = [[1850, 0.12], [1885, 0.3], [1914, 0.7], [1936, 1], [1950, 1.25], [1985, 2], [2010, 2.6], [2050, 3]];
 
 export function at(line: Timeline, year: number): number {
   let i = 0;

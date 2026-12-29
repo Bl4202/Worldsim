@@ -1,5 +1,5 @@
 import { useEffect } from 'react';
-import { getApp, setApp, setProjection, SPEEDS, useApp } from '../../app/store.ts';
+import { CLOCK_LIGHT, getApp, lightDay, setApp, setPlaying, setProjection, SPEEDS, useApp } from '../../app/store.ts';
 import type { ProjectionId } from '../../render/mapView.ts';
 import { formatHour } from '../../shared/calendar.ts';
 import { Button, Slider } from '../controls.tsx';
@@ -11,10 +11,11 @@ const PROJECTIONS: { id: ProjectionId; name: string }[] = [
   { id: 'equirectangular', name: 'Flat (Equirectangular)' },
   { id: 'equal-area', name: 'Flat (Equal area)' },
 ];
-const SPEED_NAMES: Record<number, string> = { 1: '1 h / s', 6: '6 h / s', 24: '1 day / s', 240: '10 days / s', 720: '30 days / s' };
+const SPEED_NAMES: Record<number, string> = { 1: '1 h / s', 6: '6 h / s', 24: '1 day / s', 240: '10 days / s', 720: '30 days / s', 2400: '100 days / s' };
 
 export function BottomBar() {
   const sliders = useApp((s) => s.sliders);
+  const moved = useApp((s) => s.light !== CLOCK_LIGHT);
   return (
     <footer className="bottom">
       {sliders && (
@@ -31,6 +32,7 @@ export function BottomBar() {
         </div>
         <ProjectionMenu />
         <Clock />
+        {moved && <Button icon="sun" title="The sliders have moved the sun. Click to let it follow the clock again." onClick={() => setApp({ light: CLOCK_LIGHT })}>Sun by the clock</Button>}
         <Button icon="sliders" title={sliders ? 'Hide the sliders' : 'Show the sliders for view, season and time'} active={sliders} onClick={() => setApp({ sliders: !sliders })} />
       </div>
       <div className="status"><i /> Runs on this computer <b>WorldSim 0.1</b></div>
@@ -51,9 +53,11 @@ function ViewSliders() {
   );
 }
 
+/** In a world with nations the clock belongs to the game, so there these sliders only move the sun. */
 function TimeSliders() {
-  const day = useApp((s) => s.day);
+  const day = useApp(lightDay);
   const calendar = useApp((s) => s.calendar);
+  const light = useApp((s) => s.light);
   if (!calendar) return null;
   const { dayOfYear, hour, year } = calendar.date(day);
   const quarter = calendar.yearLength / 4;
@@ -62,10 +66,10 @@ function TimeSliders() {
     <>
       <Slider label={`N: ${calendar.seasonName(day, true)} | S: ${calendar.seasonName(day, false)}`} tone="season"
         value={dayOfYear} min={0} max={calendar.yearLength - 1} step={1} ticks={[equinox, equinox + quarter, equinox + 2 * quarter, equinox + 3 * quarter - 1]}
-        onChange={(v) => setApp({ day: calendar.dayOf(year, v, hour) })} />
+        onChange={(v) => setApp(getApp().game ? { light: { ...light, dayOfYear: v } } : { day: calendar.dayOf(year, v, hour) })} />
       <Slider label={`Time at longitude 0: ${formatHour(hour)}`} tone="day"
         value={hour} min={0} max={calendar.dayHours - 0.01} step={0.01} ticks={[0, 0.25, 0.5, 0.75, 1].map((t) => t * (calendar.dayHours - 0.01))}
-        onChange={(v) => setApp({ day: calendar.dayOf(year, dayOfYear, v) })} />
+        onChange={(v) => setApp(getApp().game ? { light: { ...light, hour: v } } : { day: calendar.dayOf(year, dayOfYear, v) })} />
     </>
   );
 }
@@ -92,7 +96,7 @@ function Clock() {
     const key = (e: KeyboardEvent) => {
       if (e.code !== 'Space' || (e.target as HTMLElement).matches?.('input:not([type=range]), select, textarea, button')) return;
       e.preventDefault();
-      setApp((s) => ({ playing: !s.playing }));
+      setPlaying(!getApp().playing);
     };
     window.addEventListener('keydown', key);
     return () => window.removeEventListener('keydown', key);
@@ -103,7 +107,7 @@ function Clock() {
     <div className="clock">
       <output>{calendar.format(day)}<b>{formatHour(calendar.date(day).hour)}</b></output>
       <Button icon={playing ? 'pause' : 'play'} title={playing ? 'Stop time (Space)' : 'Run time (Space)'} active={playing}
-        onClick={() => setApp({ playing: !playing })} />
+        onClick={() => setPlaying(!playing)} />
       <select value={speed} aria-label="Speed" onChange={(e) => setApp({ speed: Number(e.target.value) })}>
         {SPEEDS.map((s) => <option key={s} value={s}>{SPEED_NAMES[s]}</option>)}
       </select>

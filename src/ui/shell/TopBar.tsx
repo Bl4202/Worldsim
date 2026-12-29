@@ -4,6 +4,7 @@ import type { PipelineStep } from '../../import/contents.ts';
 import type { WorldMap } from '../../mapbuild/buildTerrain.ts';
 import { Icon, Logo } from '../icons.tsx';
 import { formatArea, formatLat, formatLon, formatMeters, formatNumber, formatPeople } from '../format.ts';
+import { tensionText } from '../panels/wars.ts';
 import { Search } from './Search.tsx';
 
 const GROUPS = ['Geology', 'Climate', 'Political'] as const;
@@ -38,12 +39,29 @@ export function TopBar() {
         <Tab id="contents" number={2} name="Contents" count={`${present}/${world.steps.length}`}><Contents steps={world.steps} /></Tab>
       </nav>
       <Search />
+      <WorldMood />
       {missing.length > 0 && (
         <button type="button" className="chip warn" onClick={() => setApp({ tab: 'contents' })}>
           This world has no nations yet
         </button>
       )}
     </header>
+  );
+}
+
+/** How close the world is to a great war, and how many wars there are. */
+function WorldMood() {
+  const live = useApp((s) => s.live);
+  const fault = useApp((s) => s.simulationError);
+  if (fault) return <span className="chip bad" role="alert" title={fault}>The simulation has stopped</span>;
+  if (!live) return null;
+  const wars = live.wars.length;
+  const tension = Math.round(live.tension);
+  return (
+    <button type="button" className={`chip mood ${wars > 0 ? 'at-war' : ''}`} title={`World tension ${tension}%: ${tensionText(tension).toLowerCase()}. Click for all wars and alliances.`} onClick={() => setApp({ side: 'wars' })}>
+      <Icon name="globe" size={14} />{tension}%
+      <Icon name="war" size={14} />{wars === 0 ? 'No wars' : wars === 1 ? '1 war' : `${wars} wars`}
+    </button>
   );
 }
 
@@ -88,7 +106,8 @@ function Contents({ steps }: { steps: PipelineStep[] }) {
 }
 
 function WorldFacts({ world }: { world: WorldMap }) {
-  const { stats, game } = world;
+  const { stats } = world;
+  const game = useApp((s) => s.game);
   const people = useApp((s) => s.economy?.population.reduce((a, b) => a + b, 0));
   const go = (lon: number, lat: number, km?: number) => {
     setApp({ tab: null });
@@ -101,7 +120,7 @@ function WorldFacts({ world }: { world: WorldMap }) {
         {game && people !== undefined && (
           <>
             <dt>People</dt><dd>{formatPeople(people)}</dd>
-            <dt>Nations</dt><dd>{game.nations.length}, with {formatNumber(game.states.length)} states</dd>
+            <dt>Nations</dt><dd>{game.nations.filter((n) => n.states.length > 0).length}, with {formatNumber(game.states.length)} states</dd>
             <dt>Cities</dt><dd>{formatNumber(game.cities.length)}</dd>
             <dt>Provinces</dt><dd>{formatNumber(game.provinces.land)} on land, {formatNumber(game.provinces.sea)} at sea</dd>
           </>

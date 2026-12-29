@@ -1,23 +1,28 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { showNation } from '../../app/actions.ts';
-import { useApp } from '../../app/store.ts';
+import { type Live, useApp } from '../../app/store.ts';
 import type { NationFacts } from '../../app/worldFacts.ts';
 import { matches } from '../../shared/text.ts';
 import { Flag } from '../Flag.tsx';
 import { formatNumber, formatShort } from '../format.ts';
+import { Icon } from '../icons.tsx';
+import { warsOf } from './wars.ts';
 
-const ORDERS = {
-  people: { name: 'People', show: (f: NationFacts) => formatShort(f.people) },
-  factories: { name: 'Factories', show: (f: NationFacts) => formatNumber(f.factories) },
-  areaKm2: { name: 'Area', show: (f: NationFacts) => `${formatShort(f.areaKm2)} km²` },
-  wealth: { name: 'Wealth', show: (f: NationFacts) => formatNumber(f.wealth) },
-} as const;
+type Column = { name: string; value(facts: NationFacts, live: Live['nations'][number] | undefined): number; show(value: number): string };
+const ORDERS: Record<'people' | 'factories' | 'army' | 'areaKm2' | 'wealth', Column> = {
+  people: { name: 'People', value: (f) => f.people, show: formatShort },
+  factories: { name: 'Factories', value: (f) => f.factories, show: formatNumber },
+  army: { name: 'Army', value: (_, n) => n?.might ?? 0, show: formatNumber },
+  areaKm2: { name: 'Area', value: (f) => f.areaKm2, show: (v) => `${formatShort(v)} km²` },
+  wealth: { name: 'Wealth', value: (f) => f.wealth, show: formatNumber },
+};
 type Order = keyof typeof ORDERS | 'name';
 
 /** Every nation, ranked by what the player picks. */
 export function NationList() {
-  const nations = useApp((s) => s.world?.game?.nations);
+  const nations = useApp((s) => s.game?.nations);
   const facts = useApp((s) => s.facts);
+  const live = useApp((s) => s.live);
   const selected = useApp((s) => s.selection.nation);
   const [order, setOrder] = useState<Order>('people');
   const [filter, setFilter] = useState('');
@@ -25,10 +30,11 @@ export function NationList() {
 
   const ranked = useMemo(() => {
     if (!nations || !facts) return [];
-    const all = nations.map((nation, id) => ({ nation, id }));
-    all.sort((a, b) => (order === 'name' ? a.nation.name.localeCompare(b.nation.name) : facts[b.id][order] - facts[a.id][order] || a.id - b.id));
-    return all.map((n, i) => ({ ...n, rank: i + 1 }));
-  }, [nations, facts, order]);
+    const column = ORDERS[order === 'name' ? 'people' : order];
+    const all = nations.map((nation, id) => ({ nation, id, value: column.value(facts[id], live?.nations[id]) })).filter((n) => n.nation.states.length > 0);
+    all.sort((a, b) => (order === 'name' ? a.nation.name.localeCompare(b.nation.name) : b.value - a.value || a.id - b.id));
+    return all.map((n, i) => ({ ...n, rank: i + 1, war: !!live && warsOf(n.id, live).length > 0 }));
+  }, [nations, facts, live, order]);
 
   // Keep the chosen nation in sight when it was picked on the map.
   useEffect(() => {
@@ -49,13 +55,13 @@ export function NationList() {
       </div>
       <div className="scroller">
         <ol className="nation-list" ref={list}>
-          {shown.map(({ nation, id, rank }) => (
+          {shown.map(({ nation, id, rank, value, war }) => (
             <li key={id}>
               <button type="button" className={id === selected ? 'chosen' : ''} aria-current={id === selected} onClick={() => showNation(id)}>
                 <span className="rank">{rank}</span>
                 <Flag nation={nation} width={27} />
-                <span className="name">{nation.name}</span>
-                <span className="number">{column.show(facts[id])}</span>
+                <span className="name">{nation.name}{war && <span className="fights" title="At war"><Icon name="war" size={12} /></span>}</span>
+                <span className="number">{column.show(value)}</span>
               </button>
             </li>
           ))}

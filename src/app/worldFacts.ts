@@ -20,8 +20,12 @@ export interface NationFacts {
 
 export type RankedFact = 'people' | 'areaKm2' | 'factories' | 'wealth';
 
+/** Who touches whom changes only when borders do. */
+const neighbors = new WeakMap<GameWorld, ReturnType<typeof findNeighbors>>();
+
 export function nationFacts(game: GameWorld, economy: Economy): NationFacts[] {
-  const near = findNeighbors(game);
+  const near = neighbors.get(game) ?? findNeighbors(game);
+  neighbors.set(game, near);
   const sum = (list: number[], of: ArrayLike<number>) => list.reduce((total, s) => total + of[s], 0);
   return game.nations.map((n, i) => {
     const civilian = sum(n.states, economy.civilian);

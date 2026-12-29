@@ -21,6 +21,9 @@ const FORMS: Record<string, { family: Family; styles: [string, ...string[]] }> =
   principality: { family: 'noble', styles: ['Principality of *'] },
   sultanate: { family: 'steppe', styles: ['Sultanate of *', '* Sultanate'] },
   khanate: { family: 'steppe', styles: ['* Khanate', 'Khanate of *'] },
+  // These two only come about in the game, when a camp takes over by force.
+  commune: { family: 'republic', styles: ["People’s Republic of *", '* Workers’ Union'] },
+  'national state': { family: 'republic', styles: ['National State of *', '* National Union'] },
 };
 
 export const familyOf = (government: string): Family => FORMS[government]?.family ?? 'republic';

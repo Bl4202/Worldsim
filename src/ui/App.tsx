@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import { loadWorld } from '../app/loadWorld.ts';
-import { getApp, setApp, useApp } from '../app/store.ts';
+import { refreshReport, runClock } from '../app/simulation.ts';
+import { useApp } from '../app/store.ts';
 import { BottomBar } from './shell/BottomBar.tsx';
 import { LeftRail } from './shell/LeftRail.tsx';
 import { SidePanel, useSide } from './shell/SidePanel.tsx';
@@ -14,6 +15,7 @@ export function App() {
   const side = useSide();
   const dropping = useFileDrop();
   useClock();
+  useFreshReports();
   useKeyboardForMap();
 
   return (
@@ -50,6 +52,15 @@ function useKeyboardForMap() {
   }, []);
 }
 
+/** Brings the panels up to date when time stops or another nation is chosen. */
+function useFreshReports() {
+  const playing = useApp((s) => s.playing);
+  const nation = useApp((s) => s.selection.nation);
+  useEffect(() => {
+    if (!playing) refreshReport();
+  }, [playing, nation]);
+}
+
 /** Lets time run while the clock is playing. */
 function useClock() {
   const playing = useApp((s) => s.playing);
@@ -57,8 +68,7 @@ function useClock() {
     if (!playing) return;
     let last = performance.now();
     let request = requestAnimationFrame(function tick(now) {
-      const { speed, calendar } = getApp();
-      if (calendar) setApp((s) => ({ day: s.day + (Math.min(100, now - last) / 1000) * (speed / calendar.dayHours) }));
+      runClock(Math.min(100, now - last));
       last = now;
       request = requestAnimationFrame(tick);
     });

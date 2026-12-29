@@ -8,13 +8,14 @@ import { TERRAINS } from '../../mapbuild/provinces.ts';
 import { Flag } from '../Flag.tsx';
 import { capitalize, formatArea, formatNumber, formatPeople } from '../format.ts';
 import { Icon } from '../icons.tsx';
-import { BUILDINGS, Cities, Group, Materials, NationLink, type Part, SplitBar, Stat } from './parts.tsx';
+import { NONE } from '../../mapbuild/grid.ts';
+import { BUILDINGS, Cities, Group, Materials, Meter, NationLink, type Part, SplitBar, Stat } from './parts.tsx';
 
 const MOST_CITIES = 8;
 const BEST_INFRASTRUCTURE = 5;
 
 export function StatePanel() {
-  const game = useApp((s) => s.world?.game);
+  const game = useApp((s) => s.game);
   const economy = useApp((s) => s.economy);
   const { state: s, nation } = useApp((s) => s.selection);
   const state = game?.states[s];
@@ -42,6 +43,7 @@ export function StatePanel() {
         <Stat label="Wealth" value={`${Math.round(state.wealth)} of 100`} />
       </div>
 
+      <Loyalty state={s} />
       <Group title="Industry" note={room > 0 ? `${used} of ${room} sites used` : 'No room for factories'}>
         {room > 0 && (
           <ul className="sites">
@@ -71,6 +73,29 @@ export function StatePanel() {
       </Group>
       <Group title="Neighbours"><Neighbors game={game} state={s} /></Group>
     </>
+  );
+}
+
+/** Who holds the state, whom its people feel part of, and how content they are. */
+function Loyalty({ state: s }: { state: number }) {
+  const live = useApp((s) => s.live);
+  const game = useApp((s) => s.game!);
+  const controller = useApp((s) => s.controller);
+  if (!live || live.owner[s] === NONE) return null;
+  const { provinces } = game.states[s];
+  const held = new Map<number, number>();
+  if (controller) for (const p of provinces) if (controller[p] !== live.owner[s]) held.set(controller[p], (held.get(controller[p]) ?? 0) + 1);
+  const occupiers = [...held].sort((a, b) => b[1] - a[1]);
+  const home = live.home[s];
+  return (
+    <Group title="People">
+      {occupiers.map(([n, count]) => (
+        <p key={n} className="plot"><Icon name="war" size={14} /><span>{count === provinces.length ? 'Occupied by ' : `${count} of ${provinces.length} provinces occupied by `}<NationLink nation={n} flag={false} /></span></p>
+      ))}
+      {home !== live.owner[s] && home !== NONE && <p className="plot"><Icon name="rebellion" size={14} /><span>Its people feel part of {game.nations[home].states.length > 0 ? <NationLink nation={home} flag={false} /> : game.nations[home].name}</span></p>}
+      <Meter label="Loyalty" value={live.loyalty[s]} color="#56c271" title="How content the people are with who rules them. Little of it leads to risings." />
+      {live.damage[s] >= 0.01 && <Meter label="War damage" value={live.damage[s]} color="#e0604f" title="Part of the factories and roads that lies in ruins" />}
+    </Group>
   );
 }
 

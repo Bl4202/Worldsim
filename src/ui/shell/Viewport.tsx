@@ -1,6 +1,6 @@
 import { useEffect, useRef } from 'react';
 import { clickMap, clearSelection, stateAt } from '../../app/actions.ts';
-import { getApp, mapStyle, setApp, setProjection, useApp } from '../../app/store.ts';
+import { getApp, lightDay, type Live, mapStyle, repaints, setApp, setProjection, useApp } from '../../app/store.ts';
 import type { WorldMap } from '../../mapbuild/buildTerrain.ts';
 import { GameMap } from '../../render/gameMap.ts';
 import { Icon } from '../icons.tsx';
@@ -11,6 +11,7 @@ import { WorldData } from '../panels/WorldData.tsx';
 import { MapMarks } from './MapMarks.tsx';
 import { MapTooltip } from './MapTooltip.tsx';
 import { ModeBar } from './ModeBar.tsx';
+import { News } from './News.tsx';
 import { SidePulls } from './SidePanel.tsx';
 
 const DRAWERS = [
@@ -22,6 +23,7 @@ const DRAWERS = [
 
 export function Viewport({ world }: { world: WorldMap }) {
   const canvas = useRef<HTMLCanvasElement>(null);
+  const armies = useRef<HTMLCanvasElement>(null);
   const stage = useRef<HTMLDivElement>(null);
   const panel = useApp((s) => s.panel);
   const tool = useApp((s) => s.tool);
@@ -29,7 +31,7 @@ export function Viewport({ world }: { world: WorldMap }) {
   const drawer = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
-    const map = new GameMap(canvas.current!, world, mapStyle(getApp()), {
+    const map = new GameMap(canvas.current!, armies.current!, world, mapStyle(getApp()), {
       onView: (v) =>
         setApp((s) => ({ view: { lon: v.lon, lat: v.lat, kmPerPx: v.kmPerPx, groundKmPerPx: v.groundKmPerPx, version: s.view.version + 1 } })),
       onHover: (hover, hoverProvince) => setApp({ hover, hoverProvince }),
@@ -38,13 +40,28 @@ export function Viewport({ world }: { world: WorldMap }) {
     setApp({ map });
     setProjection(getApp().projection);
     const follow = () => {
-      const { calendar, day } = getApp();
+      const { calendar } = getApp();
+      const day = lightDay(getApp());
       if (calendar) map.setSun(calendar.sunLongitude(day), calendar.sunLatitude(day));
     };
     follow();
+    let atWar = '';
+    const showWars = (live: Live | null) => {
+      const now = [...new Set(live?.wars.flatMap((w) => w.members.filter((m) => !m.beaten).map((m) => m.nation)))].sort((a, b) => a - b);
+      if (now.join() !== atWar) map.setAtWar(new Set(now));
+      atWar = now.join();
+    };
+    // The simulation may have reported before the map was ready.
+    const { game, frame, live } = getApp();
+    if (game && game !== world.game) map.setWorld(game);
+    map.setFrame(frame);
+    showWars(live);
     const stop = useApp.subscribe((s, before) => {
-      if (s.mode !== before.mode || s.resource !== before.resource || s.overlays !== before.overlays || s.guides !== before.guides) map.setStyle(mapStyle(s));
-      if (s.day !== before.day) follow();
+      if (s.game !== before.game && s.game) map.setWorld(s.game);
+      if (s.mode !== before.mode || s.overlays !== before.overlays || s.guides !== before.guides || repaints(s, before)) map.setStyle(mapStyle(s));
+      if (s.frame !== before.frame) map.setFrame(s.frame);
+      if (s.live !== before.live) showWars(s.live);
+      if (s.day !== before.day || s.light !== before.light) follow();
       if (s.selection !== before.selection || s.hoverProvince !== before.hoverProvince) map.setHighlight({ ...s.selection, hoveredState: stateAt(s.hoverProvince) });
     });
     const escape = (e: KeyboardEvent) => e.key === 'Escape' && clearSelection();
@@ -64,7 +81,9 @@ export function Viewport({ world }: { world: WorldMap }) {
     <main className="viewport">
       <div className="stage" ref={stage}>
         <canvas ref={canvas} className={tool} aria-label="World map" />
+        <canvas ref={armies} className="armies" aria-hidden="true" />
         <MapMarks />
+        <News />
         <MapTooltip stage={stage} />
       </div>
       <div className={`drawer ${panel ? 'open' : ''}`}>

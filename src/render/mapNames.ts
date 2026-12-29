@@ -105,7 +105,7 @@ export class MapNames {
       names.push({ text: s.name, font: 'place', kind: 'state', shape: s.label, ink: LIGHT_INK, strength: 0.82, nationSize });
     }
     // Small nations are written last, so a large neighbour's name never covers them.
-    for (const n of [...game.nations].sort((a, b) => b.label.size - a.label.size)) {
+    for (const n of game.nations.filter((n) => n.states.length > 0).sort((a, b) => b.label.size - a.label.size)) {
       names.push({ text: n.name.toUpperCase(), font: 'nation', kind: 'nation', shape: n.label, ink: LIGHT_INK, strength: 0.7 });
     }
     this.write(names);

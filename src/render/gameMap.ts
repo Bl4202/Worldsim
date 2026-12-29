@@ -1,6 +1,9 @@
 import type { WorldMap } from '../mapbuild/buildTerrain.ts';
 import { type Highlight, MapRenderer, type MapStyle } from './mapRenderer.ts';
 import { MapView, type ProjectionId } from './mapView.ts';
+import type { GameWorld } from '../mapbuild/gameWorld.ts';
+import type { Frame } from '../sim/report.ts';
+import { UnitLayer } from './unitLayer.ts';
 
 export interface GameMapEvents {
   /** The view moved, zoomed or changed size. */
@@ -31,6 +34,9 @@ export class GameMap {
   frameMs = 0;
   private readonly canvas: HTMLCanvasElement;
   private readonly renderer: MapRenderer;
+  /** Armies are drawn on their own canvas, in the same moment as the map. Null without nations. */
+  private readonly armies: UnitLayer | null;
+  private readonly armyCanvas: HTMLCanvasElement;
   private readonly events: GameMapEvents;
   private readonly observer: ResizeObserver;
   private readonly abort = new AbortController();
@@ -51,12 +57,14 @@ export class GameMap {
   private zoom: { target: number; place: [number, number] | null; x: number; y: number } | null = null;
   private flight: { from: [number, number, number]; to: [number, number, number]; start: number; ms: number } | null = null;
 
-  constructor(canvas: HTMLCanvasElement, map: WorldMap, style: MapStyle, events: GameMapEvents) {
+  constructor(canvas: HTMLCanvasElement, armyCanvas: HTMLCanvasElement, map: WorldMap, style: MapStyle, events: GameMapEvents) {
     this.canvas = canvas;
+    this.armyCanvas = armyCanvas;
     this.style = style;
     this.events = events;
     this.view = new MapView(map.radiusKm);
     this.renderer = new MapRenderer(canvas, map);
+    this.armies = map.game && new UnitLayer(armyCanvas, map.game, map.radiusKm);
     this.observer = new ResizeObserver(() => this.resize());
     this.observer.observe(canvas.parentElement ?? canvas);
     this.resize();
@@ -71,6 +79,25 @@ export class GameMap {
 
   setStyle(style: MapStyle): void {
     this.style = style;
+    this.invalidate();
+  }
+
+  /** Shows nations and their land as they are now. */
+  setWorld(game: GameWorld): void {
+    this.renderer.setWorld(game);
+    this.armies?.setWorld(game);
+    this.invalidate();
+  }
+
+  /** Where every division and battle is now. */
+  setFrame(frame: Frame | null): void {
+    this.armies?.setFrame(frame);
+    this.invalidate();
+  }
+
+  /** Nations whose armies show from afar. */
+  setAtWar(nations: ReadonlySet<number>): void {
+    this.armies?.setAtWar(nations);
     this.invalidate();
   }
 
@@ -132,17 +159,19 @@ export class GameMap {
     this.invalidate();
   }
 
-  picture(style: Partial<MapStyle>): string {
-    const guides = { equator: false, tropics: false, polar: false, grid: false };
-    const plain = { base: 'natural', areas: null, glow: 0, borders: 0, names: { nations: 0, nature: 0 }, cities: 0, rivers: 0, relief: 1, plateLines: 0, sunlight: 0, guides } as const;
-    return this.renderer.picture(this.view, { ...plain, ...style });
+  picture(style: MapStyle): string {
+    return this.renderer.picture(this.view, style);
   }
 
   /** The current picture as a PNG at full quality. */
   async export(): Promise<Blob> {
     this.draw(Math.max(2, window.devicePixelRatio));
+    const whole = Object.assign(document.createElement('canvas'), { width: this.canvas.width, height: this.canvas.height });
+    const context = whole.getContext('2d')!;
+    for (const layer of [this.canvas, this.armyCanvas]) context.drawImage(layer, 0, 0, whole.width, whole.height);
+    this.invalidate();
     return new Promise((resolve, reject) =>
-      this.canvas.toBlob((blob) => (blob ? resolve(blob) : reject(new Error('The picture could not be saved.'))), 'image/png'),
+      whole.toBlob((blob) => (blob ? resolve(blob) : reject(new Error('The picture could not be saved.'))), 'image/png'),
     );
   }
 
@@ -239,7 +268,8 @@ export class GameMap {
   }
 
   private draw(pixelRatio: number, now = performance.now()): boolean {
-    return this.renderer.render(this.view, this.style, this.sun, pixelRatio, this.highlight, now);
+    const fading = this.renderer.render(this.view, this.style, this.sun, pixelRatio, this.highlight, now);
+    return (this.armies?.draw(this.view, this.style.armies, this.stillRatio, now) ?? false) || fading;
   }
 
   /** Moves the view one step. Returns true while something still moves. */

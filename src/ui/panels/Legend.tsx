@@ -1,7 +1,8 @@
 import type { ReactNode } from 'react';
-import { isScale, SCALES, type ScaleId, TERRAIN_COLORS } from '../../app/mapModes.ts';
+import { allianceColor, CHOSEN_NATION, INDEPENDENT, isScale, RELATIONS, SCALES, type ScaleId, TERRAIN_COLORS } from '../../app/mapModes.ts';
 import { useApp } from '../../app/store.ts';
 import { FAMILIES, familyOf } from '../../content/governments.ts';
+import { IDEOLOGY_INFO } from '../../content/ideologies.ts';
 import { groundColor } from '../../mapbuild/groundColor.ts';
 import { TERRAINS } from '../../mapbuild/provinces.ts';
 import { areaColor, BOUNDARY_COLORS, LAND_STOPS, SEA_STOPS, type Stop } from '../../render/palette.ts';
@@ -23,7 +24,7 @@ const LANDS: [string, number, number, number][] = [
 export function Legend() {
   const mode = useApp((s) => s.mode);
   const plateLines = useApp((s) => s.overlays.plateLines.on);
-  const hasNations = useApp((s) => !!s.world?.game);
+  const hasNations = useApp((s) => !!s.game);
   return (
     <>
       <h2 className="label">Legend</h2>
@@ -31,6 +32,9 @@ export function Legend() {
       {mode === 'states' && <p className="hint">Lighter and darker shades of a nation's colour show its states.</p>}
       {isScale(mode) && <Amounts id={mode} />}
       {mode === 'government' && <Governments />}
+      {mode === 'ideology' && <Camps />}
+      {mode === 'alliances' && <Alliances />}
+      {mode === 'relations' && <Relations />}
       {mode === 'terrain' && <Terrains />}
       {mode === 'natural' && <LandKinds />}
       {mode === 'elevation' && <><Ramp title="Land" stops={LAND_STOPS} /><Ramp title="Sea depth" stops={SEA_STOPS} /></>}
@@ -61,7 +65,7 @@ function Amounts({ id }: { id: ScaleId }) {
 }
 
 function Governments() {
-  const nations = useApp((s) => s.world!.game!.nations);
+  const nations = useApp((s) => s.game!.nations);
   return (
     <Swatches title="Governments">
       {Object.entries(FAMILIES).map(([id, f]) => (
@@ -71,8 +75,39 @@ function Governments() {
   );
 }
 
+function Camps() {
+  const nations = useApp((s) => s.live?.nations);
+  return (
+    <Swatches title="Camps in power">
+      {IDEOLOGY_INFO.map((camp, i) => <li key={camp.name}><i style={{ background: camp.color }} />{camp.name}<b>{nations?.filter((n) => n.alive && n.ideology === i).length}</b></li>)}
+    </Swatches>
+  );
+}
+
+function Alliances() {
+  const live = useApp((s) => s.live);
+  const free = live?.nations.filter((n) => n.alive && n.faction < 0).length;
+  return (
+    <Swatches title="Alliances and their members">
+      {live?.factions.map((f) => <li key={f.id}><i style={{ background: allianceColor(f.color) }} />{f.name}<b>{f.members.length}</b></li>)}
+      <li><i style={{ background: INDEPENDENT }} />In no alliance<b>{free}</b></li>
+    </Swatches>
+  );
+}
+
+function Relations() {
+  const chosen = useApp((s) => s.game!.nations[s.selection.nation]);
+  if (!chosen) return <p className="hint">Click a nation to see what it thinks of all others.</p>;
+  return (
+    <Swatches title={`What ${chosen.name} thinks of others`}>
+      <li><i style={{ background: CHOSEN_NATION }} />{chosen.name}</li>
+      {RELATIONS.colors.map((c, i) => <li key={c}><i style={{ background: c }} />{RELATIONS.names[i]}</li>).reverse()}
+    </Swatches>
+  );
+}
+
 function Terrains() {
-  const { land, terrain, areaKm2 } = useApp((s) => s.world!.game!.provinces);
+  const { land, terrain, areaKm2 } = useApp((s) => s.game!.provinces);
   const share = TERRAINS.map(() => 0);
   let total = 0;
   for (let p = 0; p < land; p++) {
@@ -99,6 +134,14 @@ function Signs() {
         <li><svg viewBox="0 0 26 14"><circle cx="13" cy="7" r="4.6" /></svg>Large city</li>
         <li><svg viewBox="0 0 26 14"><circle cx="13" cy="7" r="3.2" /></svg>Town</li>
         <li><svg viewBox="0 0 26 14"><circle cx="13" cy="7" r="2.2" /></svg>Village</li>
+        <li><i className="striped" />Land held by a foreign army, in its colour</li>
+      </ul>
+      <h3 className="label">Armies</h3>
+      <ul className="swatches armies-key">
+        <li><svg viewBox="0 0 40 22"><rect className="plate" width="40" height="22" rx="3" /><path fill="#8f1f2b" d="M3 3h16v11H3z" /><text x="23" y="13">12</text><path stroke="#63c977" d="M3 17h34" /><path stroke="#eda63a" d="M3 19.7h24" /></svg>
+          Divisions of one nation. Green: how long they can fight on. Orange: men and arms they still have.</li>
+        <li><svg viewBox="0 0 40 22"><circle className="plate" cx="20" cy="11" r="10.5" /><path className="ring" stroke="#5b9bea" d="M20 3a8 8 0 1 1-7.6 10.5" /><path className="ring" stroke="#d9534a" d="M12.4 13.5A8 8 0 0 1 20 3" /><text x="14.5" y="14.5">70</text></svg>
+          Battle. The ring shows each side’s chance, and the number that of the attacker, in percent.</li>
       </ul>
     </section>
   );

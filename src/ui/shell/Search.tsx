@@ -26,7 +26,7 @@ function search(game: GameWorld, text: string): Found[] {
     if (match >= 0) found.push({ name, rank: match * 10 + order, ...make() });
   };
   const flag = (nation: number) => game.nations[nation] && <Flag nation={game.nations[nation]} width={21} />;
-  game.nations.forEach((n, i) => add(n.name, 0, () => ({ key: `n${i}`, kind: n.government, picture: flag(i), go: () => showNation(i) })));
+  game.nations.forEach((n, i) => n.states.length > 0 && add(n.name, 0, () => ({ key: `n${i}`, kind: n.government, picture: flag(i), go: () => showNation(i) })));
   game.cities.forEach((c, i) => add(c.name, 2 - c.tier / 10, () => ({ key: `c${i}`, kind: `city in ${game.nations[c.nation]?.name ?? 'the wilds'}`, picture: <Icon name="city" size={16} />, go: () => showCity(i) })));
   game.states.forEach((s, i) => add(s.name, 3, () => ({ key: `s${i}`, kind: `${s.kind} of ${game.nations[s.nation]?.name ?? 'nobody'}`, picture: <Icon name="states" size={16} />, go: () => showState(i) })));
   game.places.forEach((p, i) => {
@@ -39,7 +39,7 @@ function search(game: GameWorld, text: string): Found[] {
 
 /** Finds nations, states, cities and natural places by name. */
 export function Search() {
-  const game = useApp((s) => s.world?.game);
+  const game = useApp((s) => s.game);
   const [text, setText] = useState('');
   const [open, setOpen] = useState(false);
   const [marked, setMarked] = useState(0);

@@ -26,6 +26,11 @@ const LOOKS: readonly CityLook[] = [
   { icon: 'capital', mark: 15, text: 13.5, fromKm: 13 },
   { icon: 'village', mark: 9, text: 10.5, fromKm: 1.3 },
 ];
+/** Marks of seats of government, and of cities that were one until their nation fell. */
+const CAPITAL_LOOK = LOOKS[4];
+const LARGE_CAPITAL_LOOK = LOOKS[6];
+const FORMER_LOOK = LOOKS[3];
+const FORMER_LARGE_LOOK = LOOKS[5];
 const MOST_LABELS = 170;
 const MOST_LETTERS = 6000;
 const FADE_MS = 140;
@@ -68,7 +73,7 @@ export function nameSpot(
 export class CityLabels {
   readonly mesh: THREE.Mesh<THREE.InstancedBufferGeometry, THREE.RawShaderMaterial>;
   private readonly atlas: GlyphAtlas;
-  private readonly cities: { vec: [number, number, number]; name: string; look: CityLook; width: number }[];
+  private readonly cities: { id: number; tier: number; vec: [number, number, number]; name: string; look: CityLook; width: number }[];
   /** How visible each city's mark and name are now, from 0 to 1. */
   private readonly markShown: Float32Array;
   private readonly nameShown: Float32Array;
@@ -80,9 +85,10 @@ export class CityLabels {
   constructor(atlas: GlyphAtlas, cities: CityInfo[], uniforms: Record<string, THREE.IUniform>) {
     this.atlas = atlas;
     const rank = [0, 1, 2, 3, 5, 4, 6, 0];
-    this.cities = [...cities]
+    this.cities = cities
+      .map((c, id) => ({ ...c, id }))
       .sort((a, b) => rank[b.tier] - rank[a.tier] || b.score - a.score)
-      .map((c) => ({ vec: lonLatToVec(c.lon, c.lat), name: c.name, look: LOOKS[c.tier] ?? LOOKS[0], width: atlas.width('place', c.name) }));
+      .map((c) => ({ id: c.id, tier: c.tier, vec: lonLatToVec(c.lon, c.lat), name: c.name, look: LOOKS[c.tier] ?? LOOKS[0], width: atlas.width('place', c.name) }));
     this.markShown = new Float32Array(cities.length);
     this.nameShown = new Float32Array(cities.length);
     this.nameAt = new Float32Array(cities.length * 2);
@@ -99,6 +105,15 @@ export class CityLabels {
     this.mesh = new THREE.Mesh(geometry, material);
     this.mesh.frustumCulled = false;
     this.mesh.renderOrder = 5;
+  }
+
+  /** Stars belong to the cities that nations are ruled from now. */
+  setCapitals(capitals: ReadonlySet<number>): void {
+    for (const c of this.cities) {
+      const large = c.tier === 5 || c.tier === 6;
+      if (capitals.has(c.id)) c.look = large ? LARGE_CAPITAL_LOOK : CAPITAL_LOOK;
+      else c.look = c.tier === 4 ? FORMER_LOOK : c.tier === 6 ? FORMER_LARGE_LOOK : LOOKS[c.tier] ?? LOOKS[0];
+    }
   }
 
   /** Chooses which cities to show in this view. Returns true while some are still fading in or out. */

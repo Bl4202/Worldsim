@@ -4,16 +4,20 @@ import { type Economy, type Resource, startingEconomy } from '../mapbuild/econom
 import type { GameMap } from '../render/gameMap.ts';
 import type { GuideId, MapStyle } from '../render/mapRenderer.ts';
 import type { ProjectionId } from '../render/mapView.ts';
+import type { GameWorld } from '../mapbuild/gameWorld.ts';
+import type { Frame, Report } from '../sim/report.ts';
+import type { HistoryEntry } from '../sim/world.ts';
 import { Calendar } from '../shared/calendar.ts';
-import { isScale, mapMode, type MapModeId, paintAreas } from './mapModes.ts';
+import { isScale, mapMode, type MapModeId, paintAreas, type Painted, paintedFrom, type PaintSource } from './mapModes.ts';
+import { startSimulation, stopSimulation } from './simulation.ts';
 import { type NationFacts, nationFacts } from './worldFacts.ts';
 
-export type OverlayId = 'borders' | 'names' | 'cities' | 'rivers' | 'relief' | 'plateLines' | 'sunlight';
+export type OverlayId = 'borders' | 'names' | 'cities' | 'armies' | 'rivers' | 'relief' | 'plateLines' | 'sunlight';
 export type Place = [lon: number, lat: number];
-export type SidePanel = 'nations' | 'layers';
+export type SidePanel = 'nations' | 'wars' | 'history' | 'layers';
 
 /** Game hours that pass per real second. */
-export const SPEEDS = [1, 6, 24, 240, 720] as const;
+export const SPEEDS = [1, 6, 24, 240, 720, 2400] as const;
 /** Until the player can choose a date, every world with nations starts here. */
 export const START_YEAR = 1936;
 
@@ -33,12 +37,17 @@ export interface Selection {
   state: number;
 }
 export const NOTHING_SELECTED: Selection = { nation: -1, state: -1 };
+/** The sun stands where the clock says. */
+export const CLOCK_LIGHT = { dayOfYear: null, hour: null };
 
 /** What the player likes to have open. The browser remembers it. */
 interface Preferences {
   side: SidePanel | null;
   sliders: boolean;
 }
+
+/** The part of the simulation's reports that replaces the one before. */
+export type Live = Omit<Report, 'log' | 'labels' | 'opinions'>;
 
 interface AppState extends Preferences {
   screen: 'start' | 'loading' | 'map';
@@ -48,9 +57,19 @@ interface AppState extends Preferences {
   world: WorldMap | null;
   calendar: Calendar | null;
   map: GameMap | null;
-  /** People and industry on the start date, and totals per nation. Null in worlds without nations. */
+  /** The nations and their land as they are now. Null in worlds without nations, like everything up to `opinions`. */
+  game: GameWorld | null;
+  /** People and industry now, and totals per nation. */
   economy: Economy | null;
   facts: NationFacts[] | null;
+  /** Politics, armies and wars. Null until the simulation has started. */
+  live: Live | null;
+  /** Where every division is, and whose army holds every province. */
+  frame: Frame | null;
+  controller: Uint16Array | null;
+  history: HistoryEntry[];
+  opinions: Report['opinions'];
+  simulationError: string | null;
 
   mode: MapModeId;
   /** The raw material shown on the resources map. */
@@ -64,6 +83,8 @@ interface AppState extends Preferences {
   day: number;
   playing: boolean;
   speed: number;
+  /** Another day of the year or hour to see the sunlight of, while time stands still. */
+  light: { dayOfYear: number | null; hour: number | null };
 
   tool: 'inspect' | 'ruler';
   selection: Selection;
@@ -96,14 +117,22 @@ export const useApp = create<AppState>(() => ({
   world: null,
   calendar: null,
   map: null,
+  game: null,
   economy: null,
   facts: null,
+  live: null,
+  frame: null,
+  controller: null,
+  history: [],
+  opinions: null,
+  simulationError: null,
   mode: 'natural',
   resource: 'steel',
   overlays: {
     borders: { on: true, strength: 1 },
     names: { on: true, strength: 1 },
     cities: { on: true, strength: 1 },
+    armies: { on: true, strength: 1 },
     rivers: { on: true, strength: 1 },
     relief: { on: true, strength: 1 },
     plateLines: { on: false, strength: 1 },
@@ -114,7 +143,8 @@ export const useApp = create<AppState>(() => ({
   view: { lon: 0, lat: 0, kmPerPx: 14, groundKmPerPx: 14, version: 0 },
   day: 0,
   playing: false,
-  speed: 6,
+  speed: 24,
+  light: CLOCK_LIGHT,
   tool: 'inspect',
   selection: NOTHING_SELECTED,
   pin: null,
@@ -138,30 +168,34 @@ useApp.subscribe(({ side, sliders }, before) => {
   }
 });
 
-/** The colours of each map mode are painted once and kept until the economy changes. */
-const painted = new WeakMap<Economy, Map<string, Uint8Array<ArrayBuffer>>>();
-function areaColors(s: Pick<AppState, 'world' | 'economy' | 'resource'>, mode: MapModeId): Uint8Array<ArrayBuffer> | null {
-  const game = s.world?.game;
-  if (!game || !s.economy) return null;
-  const kept = painted.get(s.economy) ?? new Map<string, Uint8Array<ArrayBuffer>>();
-  painted.set(s.economy, kept);
-  const key = mode === 'resources' ? `${mode} ${s.resource}` : mode;
-  const areas = kept.get(key) ?? paintAreas(mode, game, s.economy, s.resource);
-  kept.set(key, areas);
-  return areas;
+/** The colours of the map shown last, and what they were painted from. */
+let painted: { from: unknown[]; colors: Painted } | null = null;
+function areaColors(s: PaintSource, mode: MapModeId): Painted | null {
+  if (!s.game || !s.economy) return null;
+  const from = paintedFrom(mode, s);
+  if (!painted || from.some((k, i) => k !== painted!.from[i])) painted = { from, colors: paintAreas(mode, s) };
+  return painted.colors;
 }
+
+/** True when the map would be painted in other colours than before. */
+export const repaints = (s: AppState, before: AppState): boolean =>
+  mapMode(s.mode).base === 'areas' && !!s.game && paintedFrom(s.mode, s).some((k, i) => k !== paintedFrom(s.mode, before)[i]);
 
 export function mapStyle(s: AppState, modeId: MapModeId = s.mode): MapStyle {
   const strength = (id: OverlayId) => (s.overlays[id].on ? s.overlays[id].strength : 0);
   const mode = mapMode(modeId);
   const names = strength('names');
+  const colors = mode.base === 'areas' ? areaColors(s, modeId) : null;
   return {
     base: mode.base,
-    areas: mode.base === 'areas' ? areaColors(s, modeId) : null,
+    areas: colors?.areas ?? null,
+    stripes: colors?.stripes ?? null,
     glow: mode.glow ?? 0,
     borders: strength('borders'),
     names: { nations: mode.names === 'nations' ? names : 0, nature: mode.names === 'nature' ? names : 0 },
     cities: strength('cities'),
+    // The maps of nature are for looking at the land.
+    armies: mode.names === 'nations' ? strength('armies') : 0,
     rivers: strength('rivers'),
     // Shading changes how light a colour looks, so maps that show amounts keep it faint.
     relief: strength('relief') * (isScale(modeId) ? 0.4 : 1),
@@ -184,23 +218,45 @@ export function setProjection(projection: ProjectionId): void {
   getApp().map?.setProjection(projection);
 }
 
+/** The day whose sunlight the map shows. */
+export function lightDay({ day, light, calendar }: Pick<AppState, 'day' | 'light' | 'calendar'>): number {
+  if (!calendar || (light.dayOfYear === null && light.hour === null)) return day;
+  const { year, dayOfYear, hour } = calendar.date(day);
+  return calendar.dayOf(year, light.dayOfYear ?? dayOfYear, light.hour ?? hour);
+}
+
+export function setPlaying(playing: boolean): void {
+  setApp((s) => ({ playing: playing && !s.simulationError, light: playing ? CLOCK_LIGHT : s.light }));
+}
+
 export function openWorld(world: WorldMap): void {
   const { game } = world;
   const calendar = new Calendar(world.calendar, world.dayHours, world.axialTilt);
   const economy = game && startingEconomy(game, START_YEAR);
   const home = world.stats.landmasses[0]?.lon ?? 0;
-  // Start in spring, in the morning over the largest land, so the first look is in daylight.
+  // Start in the morning over the largest land, so the first look is in daylight.
   const morning = (((0.42 - home / 360) % 1) + 1) % 1;
+  const hours = Math.max(1, Math.round(world.dayHours));
+  const hour = Math.floor(morning * hours);
   setApp({
     screen: 'map',
     error: null,
     world,
     calendar,
+    game,
     economy,
     facts: game && economy && nationFacts(game, economy),
+    live: null,
+    frame: null,
+    controller: null,
+    history: [],
+    opinions: null,
+    simulationError: null,
     mode: game ? 'political' : 'natural',
-    day: calendar.dayOf(game ? START_YEAR : world.year, world.calendar.equinoxDay) + morning,
+    // Games begin on the first day of the year. Worlds without nations are shown in spring.
+    day: game ? calendar.dayOf(START_YEAR) + hour / hours : calendar.dayOf(world.year, world.calendar.equinoxDay) + morning,
     playing: false,
+    light: CLOCK_LIGHT,
     selection: NOTHING_SELECTED,
     pin: null,
     pinName: '',
@@ -210,4 +266,13 @@ export function openWorld(world: WorldMap): void {
     panel: null,
     tab: null,
   });
+  if (game && economy) {
+    startSimulation(game, economy, { year: START_YEAR, yearLength: calendar.yearLength, dayHours: world.dayHours, hour, radiusKm: world.radiusKm, seed: newSeed() });
+  } else stopSimulation();
+}
+
+/** Every game takes its own course. Add ?seed=something to the address to see the same history again. */
+function newSeed(): string {
+  const wanted = new URLSearchParams(location.search).get('seed');
+  return wanted ?? crypto.getRandomValues(new Uint32Array(1))[0].toString(36);
 }

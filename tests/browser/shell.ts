@@ -13,7 +13,7 @@ writeFileSync(full, world);
 writeFileSync(broken, world.slice(0, world.length / 2));
 writeFileSync(bare, await makeTestWorld({ width: 512, seed: 3 }));
 
-const MODES = ['States', 'Government', 'Population', 'Wealth', 'Industry', 'Resources', 'Terrain', 'Natural', 'Elevation', 'Plates', 'Political'];
+const MODES = ['States', 'Camps', 'Alliances', 'Relations', 'Government', 'Population', 'Wealth', 'Industry', 'Resources', 'Terrain', 'Natural', 'Elevation', 'Plates', 'Political'];
 /** Width of the drawer over the left of the map. */
 const DRAWER = 330;
 
@@ -21,7 +21,7 @@ type Player = ReturnType<typeof helpers>;
 type Check = [name: string, run: (g: Player) => Promise<void>];
 
 function helpers({ page, problems }: GameWindow) {
-  const canvas = page.locator('.stage canvas');
+  const canvas = page.locator('.stage canvas:not(.armies)');
   const text = async (selector: string) => (await page.locator(selector).first().textContent()) ?? '';
   return {
     page,
@@ -104,7 +104,7 @@ const groups: Record<string, { file: string; checks: Check[] }> = {
         assert.ok((await text('.tooltip b')).length > 2);
         await page.keyboard.press('Home');
         await page.waitForTimeout(1500);
-        const box = (await page.locator('.stage canvas').boundingBox())!;
+        const box = (await page.locator('.stage canvas:not(.armies)').boundingBox())!;
         await page.mouse.move(box.x + 60, box.y + 12);
         await page.waitForTimeout(200);
         assert.equal(await page.locator('.tooltip').count(), 0, 'the sky has a name');
@@ -196,12 +196,23 @@ const groups: Record<string, { file: string; checks: Check[] }> = {
         await page.keyboard.press('Space');
         await page.waitForTimeout(700);
         await page.keyboard.press('Space');
+        // The clock settles on the hour that the simulation has reached.
+        await page.waitForTimeout(150);
         const after = await text('.clock output');
         assert.notEqual(after, before);
         await page.waitForTimeout(200);
         assert.equal(await text('.clock output'), after);
-        await page.getByRole('slider', { name: /N: / }).fill('200');
-        assert.match(await text('.clock output'), /20 July, Year 1936/);
+      }],
+      ['the season slider moves the sun but not the clock', async ({ page, text, changes, press }) => {
+        await press('Layers');
+        await press('Show Day and night');
+        await press('Nations');
+        const before = await text('.clock output');
+        await changes('Another season', () => page.getByRole('slider', { name: /N: / }).fill('200'));
+        assert.match(await text('.sliders'), /N: summer/i);
+        assert.equal(await text('.clock output'), before);
+        await press('Sun by the clock');
+        assert.match(await text('.sliders'), /N: winter/i);
       }],
     ],
   },
@@ -281,6 +292,72 @@ const groups: Record<string, { file: string; checks: Check[] }> = {
       }],
     ],
   },
+  game: {
+    file: full,
+    checks: [
+      ['the world runs by itself and tells its history', async ({ page, text, press }) => {
+        assert.match(await text('.clock output'), /^1 January, Year 1936/);
+        assert.match(await text('.chip.mood'), /\d+%.*No wars/);
+        await page.getByLabel('Speed').selectOption('2400');
+        await page.keyboard.press('Space');
+        await press('History');
+        await page.getByLabel('Show small events, too').check();
+        await page.locator('.history button').nth(3).waitFor({ timeout: 25_000 });
+        await page.waitForTimeout(3000);
+        await page.keyboard.press('Space');
+        assert.match(await text('.history .label'), /^19\d\d$/);
+        const year = Number((await text('.clock output')).match(/Year (\d+)/)![1]);
+        assert.ok(Number(await text('.history .label')) <= year, 'news from the future');
+        const all = await page.locator('.history button').count();
+        await page.getByLabel('Kind of events').selectOption('diplomacy');
+        assert.ok((await page.locator('.history button').count()) <= all);
+        await page.getByLabel('Kind of events').selectOption('all');
+        await page.locator('.history button').first().click();
+        assert.equal(await page.locator('.drawer-body').count(), 1);
+      }],
+      ['a nation has a leader, camps, an army and opinions', async ({ page, text, press }) => {
+        await press('Nations');
+        await page.locator('.nation-list button').first().click();
+        await page.locator('.opinions').waitFor();
+        const page_ = await text('.drawer');
+        assert.match(page_, /Politics.*years old.*Liberals\d+%.*Traditionalists\d+%.*Stability\d+%.*Support for war\d+%/);
+        assert.match(page_, /Army\d+ divisions?, rank \d+.*Under arms.*Can be called up/);
+        assert.match(page_, /Diplomacy.*Likes best.*Likes least/);
+        await press('Show relations on the map');
+        assert.match(await text('.map-key'), /What .+ thinks of others/);
+        await press('Political');
+      }],
+      ['wars and alliances have their own page', async ({ page, text }) => {
+        await page.locator('.chip.mood').click();
+        assert.equal(await text('aside.right h2'), 'Wars');
+        assert.match(await text('aside.right'), /World tension\d+%.*Wars.*Alliances/);
+      }],
+      ['armies are drawn and can be hidden', async ({ page, press }) => {
+        const inked = () => page.evaluate(() => {
+          const c = document.querySelector<HTMLCanvasElement>('canvas.armies')!;
+          // Read from a copy, because Chrome warns about reading the same canvas often.
+          const copy = Object.assign(document.createElement('canvas'), { width: c.width, height: c.height }).getContext('2d', { willReadFrequently: true })!;
+          copy.drawImage(c, 0, 0);
+          const { data } = copy.getImageData(0, 0, c.width, c.height);
+          let n = 0;
+          for (let i = 3; i < data.length; i += 4) if (data[i] > 0) n++;
+          return n;
+        });
+        await page.keyboard.press('Escape');
+        await press('Nations');
+        await page.locator('.nation-list button').first().click();
+        await page.waitForTimeout(1500);
+        for (let i = 0; i < 4; i++) await page.getByTitle('Zoom in').click();
+        await page.waitForTimeout(900);
+        for (let i = 0; i < 3 && (await inked()) < 200; i++) { await page.getByTitle('Zoom out').click(); await page.waitForTimeout(700); }
+        assert.ok((await inked()) > 200, 'no counters');
+        await press('Layers');
+        await press('Hide Armies and battles');
+        await page.waitForTimeout(400);
+        assert.equal(await inked(), 0);
+      }],
+    ],
+  },
   files: {
     file: bare,
     checks: [
@@ -318,7 +395,7 @@ const groups: Record<string, { file: string; checks: Check[] }> = {
         assert.match(await text('[role=alert]'), /incomplete/);
         await page.getByRole('button', { name: 'Back to the map' }).click();
         assert.equal(await page.locator('.window').count(), 0);
-        assert.equal(await page.locator('.stage canvas').count(), 1);
+        assert.equal(await page.locator('.stage canvas').count(), 2);
       }],
       ['another world replaces the open one', async ({ page, open, text }) => {
         await page.getByRole('button', { name: 'Load' }).click();
@@ -343,7 +420,7 @@ await Promise.all(Object.entries(groups).map(async ([group, { file, checks }]) =
       await action();
       lines.push(`ok    ${group}: ${name}`);
     } catch (error) {
-      lines.push(`FAIL  ${group}: ${name}: ${(error as Error).message.split('\n').slice(0, 3).join(' ')}`);
+      lines.push(`FAIL  ${group}: ${name}: ${(error as Error).message.split('\n').slice(0, 9).join(' ')}`);
       process.exitCode = 1;
     }
   };

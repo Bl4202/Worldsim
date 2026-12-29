@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { MAP_MODES, SCALES, classOf, mapMode, paintAreas } from '../src/app/mapModes.ts';
+import { MAP_MODES, type PaintSource, SCALES, classOf, mapMode, paintAreas } from '../src/app/mapModes.ts';
 import { nationFacts, rankOf, stateNeighbors } from '../src/app/worldFacts.ts';
 import { RESOURCES, shareOut, startingEconomy } from '../src/mapbuild/economy.ts';
 import { buildGameWorld } from '../src/mapbuild/gameWorld.ts';
@@ -195,15 +195,27 @@ describe('facts about nations', () => {
 });
 
 describe('map modes', () => {
+  const source: PaintSource = { game, economy, resource: 'steel', live: null, opinions: null, controller: null };
+
   it.each(MAP_MODES.filter((m) => m.base === 'areas').map((m) => m.id))('%s colours every land province', (id) => {
-    const colors = paintAreas(id, game, economy, 'steel');
+    const colors = paintAreas(id, source).areas;
     expect(colors).toHaveLength(provinceCount(provinces) * 4);
     for (let p = 0; p < provinces.land; p++) expect(colors[p * 4 + 3]).toBeGreaterThan(0);
   });
 
   it('shows the colour of the owner on the political map', () => {
-    const colors = paintAreas('political', game, economy, 'steel');
+    const colors = paintAreas('political', source).areas;
     nations.forEach((n) => expect([...colors.subarray(states[n.states[0]].provinces[0] * 4)].slice(0, 3)).toEqual(n.color));
+  });
+
+  it('stripes the land that a foreign army holds, in its colour', () => {
+    const controller = Uint16Array.from({ length: provinces.land }, (_, p) => states[provinces.state[p]].nation);
+    const taken = states[nations[0].states[0]].provinces[0];
+    controller[taken] = 1;
+    const { stripes } = paintAreas('political', { ...source, controller });
+    expect([...stripes.subarray(taken * 4, taken * 4 + 4)]).toEqual([...nations[1].color, 255]);
+    expect(stripes.reduce((n, v, i) => n + (i % 4 === 3 && v > 0 ? 1 : 0), 0)).toBe(1);
+    expect(paintAreas('wealth', { ...source, controller }).stripes.every((v) => v === 0)).toBe(true);
   });
 
   it('sorts amounts into the right class', () => {

@@ -25,7 +25,7 @@ export function LeftRail() {
   const tool = useApp((s) => s.tool);
   const guides = useApp((s) => s.guides);
   const ruler = useApp((s) => s.ruler);
-  const hasNations = useApp((s) => !!s.world?.game);
+  const hasNations = useApp((s) => !!s.game);
 
   return (
     <aside className="left">

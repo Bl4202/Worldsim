@@ -1,9 +1,12 @@
 import { FAMILIES, familyOf } from '../content/governments.ts';
+import { IDEOLOGY_INFO } from '../content/ideologies.ts';
 import { type Economy, RESOURCES, type Resource } from '../mapbuild/economy.ts';
 import type { GameWorld } from '../mapbuild/gameWorld.ts';
 import { provinceCount, type Terrain, TERRAINS } from '../mapbuild/provinces.ts';
 import type { MapStyle } from '../render/mapRenderer.ts';
 import { hexToRgb } from '../render/palette.ts';
+import type { Report } from '../sim/report.ts';
+import type { Live } from './store.ts';
 
 export interface MapMode {
   id: string;
@@ -21,7 +24,10 @@ export interface MapMode {
 const MODES = [
   { id: 'political', name: 'Political', tag: 'Nations', base: 'areas', names: 'nations', glow: 1, needsNations: true },
   { id: 'states', name: 'States', tag: 'Nations', base: 'areas', names: 'nations', needsNations: true },
-  { id: 'government', name: 'Government', tag: 'Nations', base: 'areas', names: 'nations', glow: 0.5, needsNations: true },
+  { id: 'ideology', name: 'Camps', tag: 'Politics', base: 'areas', names: 'nations', glow: 0.5, needsNations: true },
+  { id: 'alliances', name: 'Alliances', tag: 'Politics', base: 'areas', names: 'nations', glow: 0.5, needsNations: true },
+  { id: 'relations', name: 'Relations', tag: 'Politics', base: 'areas', names: 'nations', needsNations: true },
+  { id: 'government', name: 'Government', tag: 'Politics', base: 'areas', names: 'nations', glow: 0.5, needsNations: true },
   { id: 'population', name: 'Population', tag: 'People', base: 'areas', names: 'nations', needsNations: true },
   { id: 'wealth', name: 'Wealth', tag: 'Economy', base: 'areas', names: 'nations', needsNations: true },
   { id: 'industry', name: 'Industry', tag: 'Economy', base: 'areas', names: 'nations', needsNations: true },
@@ -76,27 +82,90 @@ export function stateValue(mode: ScaleId, state: number, game: GameWorld, econom
 }
 
 /** Position of the class a value belongs to, or -1 when it is below the first one. */
-export function classOf({ limits }: Scale, value: number): number {
+export function classOf({ limits }: Pick<Scale, 'limits'>, value: number): number {
   let i = limits.length - 1;
   while (i >= 0 && value < limits[i]) i--;
   return i;
 }
 
+/** Colours of the alliances, in the order in which they are given out. Any two of the six stay apart for colour-blind players. */
+export const ALLIANCE_COLORS = ['#046fc7', '#e58212', '#ad3f7f', '#4ccea4', '#d694fd', '#516012'] as const;
+/** An alliance keeps its colour for life. When all are taken, small latecomers share a grey. */
+export const LATE_ALLIANCE = '#6d6a63';
+export const allianceColor = (color: number): string => ALLIANCE_COLORS[color] ?? LATE_ALLIANCE;
+export const INDEPENDENT = '#d3cebf';
+
+/** What the chosen nation thinks of the others, from hatred to friendship. */
+export const RELATIONS: Pick<Scale, 'limits' | 'colors'> & { names: readonly string[] } = {
+  limits: [-Infinity, -70, -35, -10, 10, 35, 70],
+  colors: ['#a32c2c', '#cf6a58', '#e3ada0', '#cbc8c1', '#a9c4df', '#5c93cd', '#1f5fa8'],
+  names: ['Hatred', 'Hostile', 'Cool', 'Neutral', 'Friendly', 'Close', 'Best friends'],
+};
+export const relationClass = (opinion: number): number => classOf(RELATIONS, opinion);
+export const relationName = (opinion: number): string => RELATIONS.names[relationClass(opinion)];
+export const CHOSEN_NATION = '#f0b44c';
+
 const UNCLAIMED = [150, 146, 138, 110];
 const BLANK = [214, 209, 196, 150];
 
-/** Red, green, blue and strength of every province in a map mode that colours areas. */
-export function paintAreas(mode: MapModeId, game: GameWorld, economy: Economy, resource: Resource): Uint8Array<ArrayBuffer> {
+/** What the colours of a map can be made from. */
+export interface PaintSource {
+  game: GameWorld | null;
+  economy: Economy | null;
+  resource: Resource;
+  live: Live | null;
+  opinions: Report['opinions'];
+  controller: Uint16Array | null;
+}
+export interface Painted {
+  /** Red, green, blue and strength of every province. */
+  areas: Uint8Array<ArrayBuffer>;
+  /** The same for the stripes on land that a foreign army holds. */
+  stripes: Uint8Array<ArrayBuffer>;
+}
+
+/** Maps that show who rules. Occupied land gets stripes in the occupier's colour there. */
+const isPolitical = (mode: MapModeId): boolean => !isScale(mode) && mode !== 'terrain';
+
+/** The parts of the source that a map mode uses. While they stay the same, so does the picture. */
+export function paintedFrom(mode: MapModeId, { game, economy, resource, live, opinions, controller }: PaintSource): unknown[] {
+  return [
+    mode, game, isPolitical(mode) && controller, isScale(mode) && economy, mode === 'resources' && resource,
+    (mode === 'ideology' || mode === 'alliances') && live, mode === 'relations' && opinions,
+  ];
+}
+
+/** The colour of a nation in a map mode that shows who rules. */
+function nationPaint(mode: MapModeId, { game, live, opinions }: PaintSource): (nation: number) => readonly number[] {
+  const nations = game!.nations;
+  if (mode === 'government') return (n) => hexToRgb(FAMILIES[familyOf(nations[n].government)].color);
+  if (mode === 'ideology') return (n) => (live ? hexToRgb(IDEOLOGY_INFO[live.nations[n].ideology].color) : BLANK);
+  if (mode === 'alliances') {
+    const colors = new Map(live?.factions.flatMap((f) => f.members.map((m) => [m, hexToRgb(allianceColor(f.color))] as const)));
+    return (n) => colors.get(n) ?? hexToRgb(INDEPENDENT);
+  }
+  if (mode === 'relations') {
+    const colors = new Map(opinions?.list.map((o) => [o.nation, hexToRgb(RELATIONS.colors[relationClass(o.ours)])] as const));
+    return (n) => (n === opinions?.of ? hexToRgb(CHOSEN_NATION) : colors.get(n) ?? BLANK);
+  }
+  return (n) => nations[n].color;
+}
+
+export function paintAreas(mode: MapModeId, source: PaintSource): Painted {
+  const { resource, controller } = source;
+  const [game, economy] = [source.game!, source.economy!];
   const { provinces, states, nations } = game;
   const out = new Uint8Array(provinceCount(provinces) * 4);
+  const stripes = new Uint8Array(out.length);
   const paint = (province: number, rgb: readonly number[], strength = 255) => out.set([rgb[0], rgb[1], rgb[2], strength], province * 4);
 
   if (mode === 'terrain') {
     const colors = TERRAINS.map((t) => hexToRgb(TERRAIN_COLORS[t]));
     for (let p = 0; p < provinces.land; p++) paint(p, colors[provinces.terrain[p]]);
-    return out;
+    return { areas: out, stripes };
   }
   const shades = mode === 'states' ? stateShades(game) : null;
+  const colorOf = nationPaint(mode, source);
   states.forEach((state, s) => {
     const nation = nations[state.nation];
     let color: readonly number[];
@@ -105,12 +174,15 @@ export function paintAreas(mode: MapModeId, game: GameWorld, economy: Economy, r
       const c = classOf(scale, stateValue(mode, s, game, economy, resource));
       color = c < 0 ? BLANK : hexToRgb(scale.colors[c]);
     } else if (!nation) color = UNCLAIMED;
-    else if (mode === 'government') color = hexToRgb(FAMILIES[familyOf(nation.government)].color);
     else if (shades) color = nation.color.map((v) => (shades[s] < 1 ? v * shades[s] : v + (255 - v) * (shades[s] - 1)));
-    else color = nation.color;
-    for (const p of state.provinces) paint(p, color, color[3]);
+    else color = colorOf(state.nation);
+    for (const p of state.provinces) {
+      paint(p, color, color[3]);
+      const holder = controller?.[p] ?? state.nation;
+      if (holder !== state.nation && isPolitical(mode) && nations[holder]) stripes.set([...colorOf(holder).slice(0, 3), 255], p * 4);
+    }
   });
-  return out;
+  return { areas: out, stripes };
 }
 
 const SHADES = [0.9, 1.22, 0.76, 1.42, 1.04];

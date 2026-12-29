@@ -1,6 +1,7 @@
-import { isScale, MAP_MODES, SCALES } from '../../app/mapModes.ts';
+import { allianceColor, INDEPENDENT, isScale, MAP_MODES, RELATIONS, SCALES } from '../../app/mapModes.ts';
 import { setApp, useApp } from '../../app/store.ts';
 import { FAMILIES } from '../../content/governments.ts';
+import { IDEOLOGY_INFO } from '../../content/ideologies.ts';
 import { RESOURCES } from '../../mapbuild/economy.ts';
 import { capitalize } from '../format.ts';
 import { Icon } from '../icons.tsx';
@@ -10,7 +11,7 @@ import { useSide } from './SidePanel.tsx';
 export function ModeBar() {
   const mode = useApp((s) => s.mode);
   const side = useSide();
-  const hasNations = useApp((s) => !!s.world?.game);
+  const hasNations = useApp((s) => !!s.game);
   if (!hasNations) return null;
   return (
     <div className="mode-dock">
@@ -46,6 +47,25 @@ function ResourceBar() {
 function MapKey() {
   const mode = useApp((s) => s.mode);
   const resource = useApp((s) => s.resource);
+  const factions = useApp((s) => s.live?.factions);
+  const chosen = useApp((s) => s.game?.nations[s.selection.nation]);
+  if (mode === 'ideology') return <Kinds kinds={IDEOLOGY_INFO} />;
+  if (mode === 'alliances') {
+    return <Kinds kinds={[...[...(factions ?? [])].sort((a, b) => b.members.length - a.members.length).map((f) => ({ name: f.name, color: allianceColor(f.color) })), { name: 'In no alliance', color: INDEPENDENT }]} />;
+  }
+  if (mode === 'relations') {
+    return (
+      <div className="map-key">
+        <b>{chosen ? `What ${chosen.name} thinks of others` : 'Click a nation to see whom it likes'}</b>
+        {chosen && (
+          <>
+            <ol className="ramp">{RELATIONS.colors.map((c, i) => <li key={c} title={RELATIONS.names[i]}><i style={{ background: c }} /></li>)}</ol>
+            <div className="ends"><span>Hatred</span><span>Friendship</span></div>
+          </>
+        )}
+      </div>
+    );
+  }
   if (isScale(mode)) {
     const { title, limits, colors } = SCALES[mode];
     return (
@@ -55,12 +75,12 @@ function MapKey() {
       </div>
     );
   }
-  if (mode === 'government') {
-    return (
-      <div className="map-key">
-        <ul>{Object.values(FAMILIES).map((f) => <li key={f.name}><i style={{ background: f.color }} />{f.name}</li>)}</ul>
-      </div>
-    );
-  }
+  if (mode === 'government') return <Kinds kinds={Object.values(FAMILIES)} />;
   return null;
 }
+
+const Kinds = ({ kinds }: { kinds: readonly { name: string; color: string }[] }) => (
+  <div className="map-key">
+    <ul>{kinds.map((k) => <li key={k.name}><i style={{ background: k.color }} />{k.name}</li>)}</ul>
+  </div>
+);

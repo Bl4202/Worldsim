@@ -7,6 +7,7 @@ const OVERLAYS: { id: OverlayId; name: string; needsNations?: boolean }[] = [
   { id: 'borders', name: 'Borders', needsNations: true },
   { id: 'names', name: 'Names', needsNations: true },
   { id: 'cities', name: 'Cities', needsNations: true },
+  { id: 'armies', name: 'Armies and battles', needsNations: true },
   { id: 'rivers', name: 'Rivers', needsNations: true },
   { id: 'relief', name: 'Relief shading' },
   { id: 'plateLines', name: 'Plate boundaries' },
@@ -17,16 +18,17 @@ export function LayersPanel() {
   const map = useApp((s) => s.map);
   const mode = useApp((s) => s.mode);
   const overlays = useApp((s) => s.overlays);
-  const hasNations = useApp((s) => !!s.world?.game);
+  const hasNations = useApp((s) => !!s.game);
+  const started = useApp((s) => !!s.live);
   const [pictures, setPictures] = useState<Record<string, string>>({});
   const useful = (item: { needsNations?: boolean }) => hasNations || !item.needsNations;
 
   useEffect(() => {
     if (!map) return;
-    const modes = MAP_MODES.filter((m: MapMode) => getApp().world?.game || !m.needsNations);
+    const modes = MAP_MODES.filter((m: MapMode) => getApp().game || !m.needsNations);
     setPictures(Object.fromEntries(modes.map((m) => [m.id, map.picture(mapStyle(getApp(), m.id))])));
     map.invalidate();
-  }, [map]);
+  }, [map, started]);
 
   return (
     <div className="scroller">

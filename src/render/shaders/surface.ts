@@ -16,7 +16,7 @@ uniform float uTan;            // tangent of half the opening angle
 uniform vec2 uPlaneCenter;     // flat maps: middle of the view, in radii
 uniform float uPlanePerPx;     // flat maps: radii per device pixel
 uniform float uPlaneKx, uPlaneYMax;
-uniform float uRadiusKm;
+uniform float uRadiusKm, uKmPerPx;
 
 uniform vec2 uGrid;            // cells of the world grid
 uniform sampler2D uHeight;     // km
@@ -28,6 +28,7 @@ uniform sampler2D uAtlasRamp, uNaturalRamp;
 uniform uint uLand, uWater;    // number of land provinces, and of land and sea together
 uniform usampler2D uOwners;    // state and nation of every land province
 uniform sampler2D uAreaColors; // colour of every province in this map mode; alpha is its strength
+uniform sampler2D uStripes;    // colour of a foreign army that holds a province; alpha 0 where none does
 uniform sampler2D uBorderKm;   // distance to the nearest national border
 uniform vec4 uBorders;         // strength of national, state, province and sea zone borders
 uniform float uGlow;           // strength of the band along national borders
@@ -161,6 +162,14 @@ vec2 smoothSlope(vec2 st) {
     }
   }
   return slope;
+}
+
+// Slanted stripes that stay on the ground. They get finer in steps, so they always look about as wide.
+float stripes(vec2 cells, mat2 cellsPerPx) {
+  float cellPx = PI * uRadiusKm / uGrid.y / uKmPerPx;
+  float period = exp2(floor(log2(14.0 / cellPx) + 0.5));
+  float inside = (0.25 - abs(fract((cells.x + cells.y) / period) - 0.5)) * period;
+  return clamp(inside / max(1e-6, length(vec2(1.0) * cellsPerPx)) + 0.5, 0.0, 1.0);
 }
 
 float guideLine(float value, float at, float perPx, float width) {
@@ -332,6 +341,9 @@ void main() {
       float band = exp(-toBorder / 8.0) * uGlow;
       vec3 tint = area.rgb * mix(1.0, 0.8, band);
       ground = mix(paper, tint, area.a * mix(uGlow > 0.0 ? 0.78 : 0.88, 0.98, band));
+      // Land held by a foreign army is striped in the colour of whoever holds it.
+      vec4 held = texelFetch(uStripes, slot(province), 0);
+      if (held.a > 0.0) ground = mix(ground, held.rgb * 0.94, 0.92 * stripes(uv * uGrid, cellsPerPx));
       if (int(owner.r) == uHovered) ground = mix(ground, vec3(1.0), 0.14);
     }
   }

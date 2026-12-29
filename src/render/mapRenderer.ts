@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import type { WorldMap } from '../mapbuild/buildTerrain.ts';
+import type { GameWorld } from '../mapbuild/gameWorld.ts';
 import { NONE } from '../mapbuild/grid.ts';
 import { provinceCount } from '../mapbuild/provinces.ts';
 import { DEG, lonLatToVec } from '../shared/geo.ts';
@@ -21,12 +22,15 @@ export interface MapStyle {
   base: (typeof BASES)[number];
   /** For the base 'areas': red, green, blue and strength of every province. */
   areas: Uint8Array<ArrayBuffer> | null;
+  /** The same for the stripes on land that a foreign army holds. */
+  stripes: Uint8Array<ArrayBuffer> | null;
   /** Coloured band along national borders. */
   glow: number;
   borders: number;
   /** Names of nations and states, or of mountains, deserts and forests. */
   names: { nations: number; nature: number };
   cities: number;
+  armies: number;
   rivers: number;
   relief: number;
   plateLines: number;
@@ -64,6 +68,7 @@ export class MapRenderer {
   private readonly stars: THREE.Points;
   private readonly textures: THREE.Texture[] = [];
   private readonly areaTexture: THREE.DataTexture;
+  private readonly stripeTexture: THREE.DataTexture;
   private readonly ownerTexture: THREE.DataTexture;
   private readonly borderField: BorderField | null = null;
   private readonly pickTarget = new THREE.WebGLRenderTarget(1, 1, { depthBuffer: false });
@@ -73,6 +78,7 @@ export class MapRenderer {
   private readonly names: MapNames | null = null;
   private readonly cities: CityLabels | null = null;
   private areasShown: Uint8Array | null = null;
+  private stripesShown: Uint8Array | null = null;
 
   constructor(canvas: HTMLCanvasElement, map: WorldMap) {
     THREE.ColorManagement.enabled = false;
@@ -92,7 +98,9 @@ export class MapRenderer {
     const water = game ? land + game.provinces.sea : 2;
     const rows = Math.ceil((game ? provinceCount(game.provinces) : 2) / TABLE_WIDTH);
     this.ownerTexture = this.numbers(new Uint16Array(TABLE_WIDTH * rows * 2).fill(NONE), TABLE_WIDTH, rows, THREE.RGIntegerFormat, THREE.UnsignedShortType, 'RG16UI');
-    this.areaTexture = this.texture(new Uint8Array(TABLE_WIDTH * rows * 4), TABLE_WIDTH, rows, THREE.RGBAFormat, THREE.UnsignedByteType, false);
+    const colors = () => this.texture(new Uint8Array(TABLE_WIDTH * rows * 4), TABLE_WIDTH, rows, THREE.RGBAFormat, THREE.UnsignedByteType, false);
+    this.areaTexture = colors();
+    this.stripeTexture = colors();
     const ramp = (stops: typeof SEA_STOPS) => {
       const t = this.texture(heightRamp(stops), RAMP_SIZE, 1, THREE.RGBAFormat, THREE.UnsignedByteType, false);
       t.magFilter = t.minFilter = THREE.LinearFilter;
@@ -151,6 +159,7 @@ export class MapRenderer {
         uWater: u(water),
         uOwners: u(this.ownerTexture),
         uAreaColors: u(this.areaTexture),
+        uStripes: u(this.stripeTexture),
         uBorderKm: u(this.borderField?.texture ?? height),
         uBorders: u(new THREE.Vector4()),
         uGlow: u(0),
@@ -192,20 +201,24 @@ export class MapRenderer {
       this.rivers = new RiverLines(game.rivers, view);
       this.names = new MapNames(this.atlas, view);
       this.cities = new CityLabels(this.atlas, game.cities, view);
-      this.names.setWorld(game);
       this.scene.add(this.rivers.mesh, this.names.mesh, this.cities.mesh);
-      this.setOwners(game.provinces.state, game.states.map((s) => s.nation));
+      this.setWorld(game);
     }
   }
 
-  /** Tells the map who owns what. Call it again whenever borders change. */
-  setOwners(stateOfProvince: Uint16Array, nationOfState: ArrayLike<number>): void {
+  /** Tells the map who owns what and what everything is called. Call it again whenever that changes. */
+  setWorld(game: GameWorld): void {
+    this.names?.setWorld(game);
+    this.cities?.setCapitals(new Set(game.nations.filter((n) => n.states.length > 0).map((n) => n.capital)));
     const table = this.ownerTexture.image.data as Uint16Array;
-    for (let p = 0; p < stateOfProvince.length; p++) {
-      const state = stateOfProvince[p];
+    let moved = false;
+    game.provinces.state.forEach((state, p) => {
+      const nation = state === NONE ? NONE : game.states[state].nation;
+      moved ||= table[p * 2 + 1] !== nation;
       table[p * 2] = state;
-      table[p * 2 + 1] = state === NONE ? NONE : nationOfState[state];
-    }
+      table[p * 2 + 1] = nation;
+    });
+    if (!moved) return;
     this.ownerTexture.needsUpdate = true;
     this.borderField?.update();
   }
@@ -266,11 +279,12 @@ export class MapRenderer {
     const km = view.kmPerPx;
     u.uGridStep.value = km > 6 ? 15 : km > 2 ? 5 : 1;
 
-    if (style.areas && style.areas !== this.areasShown) {
-      this.areasShown = style.areas;
-      (this.areaTexture.image.data as Uint8Array).set(style.areas);
-      this.areaTexture.needsUpdate = true;
-    }
+    const fill = (texture: THREE.DataTexture, colors: Uint8Array) => {
+      (texture.image.data as Uint8Array).set(colors);
+      texture.needsUpdate = true;
+    };
+    if (style.areas && style.areas !== this.areasShown) fill(this.areaTexture, (this.areasShown = style.areas));
+    if (style.stripes && style.stripes !== this.stripesShown) fill(this.stripeTexture, (this.stripesShown = style.stripes));
     // Finer borders appear as you come closer.
     const lines = this.borderField ? style.borders : 0;
     u.uBorders.value.set(0.92 * lines, 0.55 * lines * fadeBetween(11, 6, km), 0.3 * lines * fadeBetween(3.4, 1.9, km), 0.16 * lines * fadeBetween(4, 2, km));

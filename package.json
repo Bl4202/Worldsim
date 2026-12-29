@@ -11,7 +11,9 @@
     "test": "vitest run",
     "play-test": "node tests/browser/shell.ts",
     "inspect": "node tools/inspect.ts",
-    "check-world": "node tools/checkWorld.ts"
+    "check-world": "node tools/checkWorld.ts",
+    "run-world": "node tools/headless.ts",
+    "bench": "node tools/bench.ts"
   },
   "dependencies": {
     "react": "^19.3.1",

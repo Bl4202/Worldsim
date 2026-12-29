@@ -52,7 +52,7 @@ export function Materials({ amounts }: { amounts: ArrayLike<number> }) {
 }
 
 export function NationLink({ nation, flag = true }: { nation: number; flag?: boolean }) {
-  const info = useApp((s) => s.world?.game?.nations[nation]);
+  const info = useApp((s) => s.game?.nations[nation]);
   if (!info) return <span>Nobody</span>;
   return (
     <button type="button" className="nation-link" onClick={() => showNation(nation)}>
@@ -66,7 +66,7 @@ const MAJOR_TIER = 2;
 
 /** Cities with their people and what holding them is worth. */
 export function Cities({ cities }: { cities: number[] }) {
-  const game = useApp((s) => s.world!.game!);
+  const game = useApp((s) => s.game!);
   const economy = useApp((s) => s.economy!);
   return (
     <ul className="rows">
@@ -94,5 +94,16 @@ export function Group({ title, note, children }: { title: string; note?: string;
       <h3 className="label">{title}{note && <small>{note}</small>}</h3>
       {children}
     </section>
+  );
+}
+
+/** A share from 0 to 1 as a bar with its number. */
+export function Meter({ label, value, color, title }: { label: string; value: number; color: string; title?: string }) {
+  const percent = Math.round(100 * Math.max(0, Math.min(1, value)));
+  return (
+    <div className="meter" title={title}>
+      <span>{label}</span><b>{percent}%</b>
+      <i><i style={{ width: `${percent}%`, background: color }} /></i>
+    </div>
   );
 }

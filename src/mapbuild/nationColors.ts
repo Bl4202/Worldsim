@@ -57,3 +57,16 @@ export function nationColors(names: string[], areas: ArrayLike<number>, near: Se
   }
   return chosen.map((k) => all[k].rgb);
 }
+
+/** A colour for a nation that is born during the game: unlike its neighbours first, then unlike everyone else. */
+export function freshColor(taken: readonly Rgb[], near: readonly Rgb[]): Rgb {
+  const apart = (a: Rgb, b: Rgb) => Math.hypot(a[0] - b[0], a[1] - b[1], a[2] - b[2]);
+  let best = near[0] ?? taken[0];
+  let bestScore = -Infinity;
+  for (const { rgb } of inks()) {
+    let score = Math.min(90, ...near.map((c) => apart(rgb, c)));
+    score += 0.3 * Math.min(60, ...taken.map((c) => apart(rgb, c)));
+    if (score > bestScore) [best, bestScore] = [rgb, score];
+  }
+  return best;
+}

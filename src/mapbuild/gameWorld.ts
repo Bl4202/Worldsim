@@ -132,8 +132,7 @@ export function buildGameWorld(terrain: TerrainData, data: NationData, progress:
   };
 
   progress(92, 'Writing names on the map');
-  const own = listCells(cells, counts.land);
-  const cellsOf = (list: number[]) => list.flatMap((p) => Array.from(own.cells.subarray(own.start[p], own.start[p + 1])));
+  const fitter = new NameFitter(cells, provinces, grid);
   const states = seeds.map(({ region, ...seed }): StateInfo => ({
     ...seed, provinces: [], cities: [], areaKm2: 0, wealth: (region > 0 && data.regionWealth?.[region]) || -1, label: null!,
   }));
@@ -147,8 +146,7 @@ export function buildGameWorld(terrain: TerrainData, data: NationData, progress:
     wealth: data.nationWealth && data.nationWealth[n.id] >= 0 ? data.nationWealth[n.id] : TYPICAL_WEALTH, label: null!,
   }));
   states.forEach((s, i) => {
-    const room = cellsOf(largestPart(s.provinces, provinces, areaKm2).provinces);
-    s.label = fitClearOfCities(room, nameWidth(s.name, false), grid, STATE_NAME, s.cities.map((c) => cities[c]), 0.6);
+    s.label = fitter.state(s.name, s.provinces, s.cities.map((c) => cities[c]));
     const nation = nations[s.nation];
     if (s.wealth < 0) s.wealth = nation?.wealth ?? 0;
     if (!nation) return;
@@ -160,13 +158,7 @@ export function buildGameWorld(terrain: TerrainData, data: NationData, progress:
     if (nation && nation.capital < 0) nation.capital = i;
   }
   nations.forEach((n, i) => {
-    const all = n.states.flatMap((s) => states[s].provinces);
-    const main = largestPart(all, provinces, areaKm2);
-    // A nation of many islands gets one name across all of them.
-    const scattered = main.areaKm2 < 0.55 * n.areaKm2;
-    // Its name keeps clear of the larger cities, which show while the name does.
-    const large = cities.filter((c) => c.nation === i && c.tier >= MAJOR_CITY && c.tier < 7);
-    n.label = fitClearOfCities(cellsOf(scattered ? all : main.provinces), nameWidth(n.name, true), grid, { ...NATION_NAME, bridge: scattered }, large, 0.75);
+    n.label = fitter.nation(n.name, n.states.flatMap((s) => states[s].provinces), cities.filter((c) => c.nation === i));
   });
   nationColors(nations.map((n) => n.name), nations.map((n) => n.areaKm2), nearbyNations(provinces, states, nations.length))
     .forEach((color, i) => (nations[i].color = color));
@@ -177,6 +169,39 @@ export function buildGameWorld(terrain: TerrainData, data: NationData, progress:
     rivers: { points: rivers.points, start: rivers.start },
     endowment: measureEndowment(stateCells, states.length, quality, data, grid),
   };
+}
+
+/** Finds places for names on the map. The game uses it again whenever borders move. */
+export class NameFitter {
+  private readonly provinces: Provinces;
+  private readonly grid: Grid;
+  private readonly own: ReturnType<typeof listCells>;
+
+  constructor(cells: Uint16Array, provinces: Provinces, grid: Grid) {
+    this.provinces = provinces;
+    this.grid = grid;
+    this.own = listCells(cells, provinces.land);
+  }
+
+  private cellsOf(list: number[]): number[] {
+    const { cells, start } = this.own;
+    return list.flatMap((p) => Array.from(cells.subarray(start[p], start[p + 1])));
+  }
+
+  state(name: string, land: number[], cities: CityInfo[]): NameShape {
+    const { provinces } = largestPart(land, this.provinces, this.provinces.areaKm2);
+    return fitClearOfCities(this.cellsOf(provinces), nameWidth(name, false), this.grid, STATE_NAME, cities, 0.6);
+  }
+
+  nation(name: string, land: number[], cities: CityInfo[]): NameShape {
+    const { areaKm2 } = this.provinces;
+    const main = largestPart(land, this.provinces, areaKm2);
+    // A nation of many islands gets one name across all of them.
+    const scattered = main.areaKm2 < 0.55 * land.reduce((sum, p) => sum + areaKm2[p], 0);
+    // Its name keeps clear of the larger cities, which show while the name does.
+    const large = cities.filter((c) => c.tier >= MAJOR_CITY && c.tier < 7);
+    return fitClearOfCities(this.cellsOf(scattered ? land : main.provinces), nameWidth(name, true), this.grid, { ...NATION_NAME, bridge: scattered }, large, 0.75);
+  }
 }
 
 /**
