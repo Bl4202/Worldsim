@@ -22,7 +22,7 @@ export interface MapStyle {
   base: (typeof BASES)[number];
   /** For the base 'areas': red, green, blue and strength of every province. */
   areas: Uint8Array<ArrayBuffer> | null;
-  /** The same for the stripes on land that a foreign army holds. */
+  /** The same for the thin stripes on land that a foreign army holds. */
   stripes: Uint8Array<ArrayBuffer> | null;
   /** Coloured band along national borders. */
   glow: number;
@@ -160,7 +160,6 @@ export class MapRenderer {
         uOwners: u(this.ownerTexture),
         uAreaColors: u(this.areaTexture),
         uStripes: u(this.stripeTexture),
-        uStripeShare: u(0.5),
         uBorderKm: u(this.borderField?.texture ?? height),
         uBorders: u(new THREE.Vector4()),
         uGlow: u(0),

@@ -416,7 +416,7 @@ input[type="text"], input[type="number"] {
 .swatches .blank { background: #cfcabd; opacity: 0.6; }
 .signs svg { flex: none; width: 26px; height: 14px; border-radius: 3px; background: #cfcabd; stroke: #17151a; fill: #17151a; }
 .signs .capital { fill: #e9a63a; stroke: #17151a; stroke-width: 0.7; }
-.swatches .striped { background: repeating-linear-gradient(-45deg, #9e2228 0 4px, #cfcabd 4px 8px); }
+.swatches .striped { background: repeating-linear-gradient(-45deg, #9e2228 0 6px, #cfcabd 6px 8px); }
 .armies-key li { align-items: flex-start; }
 .armies-key svg { flex: none; width: 40px; height: 22px; font: 600 9.5px system-ui; fill: #f4f1e8; }
 .armies-key .plate { fill: #0b0c0e; }

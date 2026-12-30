@@ -134,7 +134,7 @@ function Signs() {
         <li><svg viewBox="0 0 26 14"><circle cx="13" cy="7" r="4.6" /></svg>Large city</li>
         <li><svg viewBox="0 0 26 14"><circle cx="13" cy="7" r="3.2" /></svg>Town</li>
         <li><svg viewBox="0 0 26 14"><circle cx="13" cy="7" r="2.2" /></svg>Village</li>
-        <li><i className="striped" />Land held by a foreign army, in its colour</li>
+        <li><i className="striped" />Conquered land: the holder's colour, striped with the owner's</li>
       </ul>
       <h3 className="label">Armies</h3>
       <ul className="swatches armies-key">

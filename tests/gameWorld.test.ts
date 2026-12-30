@@ -208,12 +208,13 @@ describe('map modes', () => {
     nations.forEach((n) => expect([...colors.subarray(states[n.states[0]].provinces[0] * 4)].slice(0, 3)).toEqual(n.color));
   });
 
-  it('stripes the land that a foreign army holds, in its colour', () => {
+  it('gives land that a foreign army holds its colour, striped with that of the owner', () => {
     const controller = Uint16Array.from({ length: provinces.land }, (_, p) => states[provinces.state[p]].nation);
     const taken = states[nations[0].states[0]].provinces[0];
     controller[taken] = 1;
-    const { stripes } = paintAreas('political', { ...source, controller });
-    expect([...stripes.subarray(taken * 4, taken * 4 + 4)]).toEqual([...nations[1].color, 255]);
+    const { areas, stripes } = paintAreas('political', { ...source, controller });
+    expect([...areas.subarray(taken * 4, taken * 4 + 4)]).toEqual([...nations[1].color, 255]);
+    expect([...stripes.subarray(taken * 4, taken * 4 + 4)]).toEqual([...nations[0].color, 255]);
     expect(stripes.reduce((n, v, i) => n + (i % 4 === 3 && v > 0 ? 1 : 0), 0)).toBe(1);
     expect(paintAreas('wealth', { ...source, controller }).stripes.every((v) => v === 0)).toBe(true);
   });

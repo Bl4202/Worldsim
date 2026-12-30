@@ -120,11 +120,11 @@ export interface PaintSource {
 export interface Painted {
   /** Red, green, blue and strength of every province. */
   areas: Uint8Array<ArrayBuffer>;
-  /** The same for the stripes on land that a foreign army holds. */
+  /** The same for the thin stripes on land that a foreign army holds: the colour of its owner. */
   stripes: Uint8Array<ArrayBuffer>;
 }
 
-/** Maps that show who rules. Occupied land gets stripes in the occupier's colour there. */
+/** Maps that show who rules. There, occupied land takes the holder's colour and is striped in the owner's. */
 const isPolitical = (mode: MapModeId): boolean => !isScale(mode) && mode !== 'terrain';
 
 /** The parts of the source that a map mode uses. While they stay the same, so does the picture. */
@@ -177,9 +177,13 @@ export function paintAreas(mode: MapModeId, source: PaintSource): Painted {
     else if (shades) color = nation.color.map((v) => (shades[s] < 1 ? v * shades[s] : v + (255 - v) * (shades[s] - 1)));
     else color = colorOf(state.nation);
     for (const p of state.provinces) {
-      paint(p, color, color[3]);
       const holder = controller?.[p] ?? state.nation;
-      if (holder !== state.nation && isPolitical(mode) && nations[holder]) stripes.set([...colorOf(holder).slice(0, 3), 255], p * 4);
+      if (holder !== state.nation && isPolitical(mode) && nations[holder]) {
+        // Which of the two colours leads tells which way the land changed hands.
+        const theirs = colorOf(holder);
+        paint(p, theirs, theirs[3]);
+        stripes.set([...color.slice(0, 3), 255], p * 4);
+      } else paint(p, color, color[3]);
     }
   });
   return { areas: out, stripes };
