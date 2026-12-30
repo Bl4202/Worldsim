@@ -21,6 +21,8 @@ export interface NationInfo {
   color: Rgb;
   /** Position in the list of cities, or -1. */
   capital: number;
+  /** The city it is run from while the capital is occupied, or -1 or nothing. */
+  seat?: number;
   states: number[];
   areaKm2: number;
   /** TWC's score from 0 to 100. */

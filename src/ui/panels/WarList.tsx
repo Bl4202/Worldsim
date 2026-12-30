@@ -1,9 +1,9 @@
-import { flyTo, showNation, showState } from '../../app/actions.ts';
+import { useState } from 'react';
+import { showAlliance, showNation, showPeace, showWarDetail } from '../../app/actions.ts';
 import { allianceColor } from '../../app/mapModes.ts';
 import { getApp, setApp, useApp } from '../../app/store.ts';
 import { IDEOLOGY_INFO } from '../../content/ideologies.ts';
-import { BATTLE_SIZE } from '../../sim/report.ts';
-import type { War } from '../../sim/world.ts';
+import type { Conference, PastWar, War } from '../../sim/world.ts';
 import { NONE } from '../../mapbuild/grid.ts';
 import { Flag } from '../Flag.tsx';
 import { formatPeople } from '../format.ts';
@@ -28,11 +28,14 @@ export function WarList() {
       <h3 className="label">Wars<small>{wars.length || ''}</small></h3>
       {wars.length === 0 && <p className="hint">Nobody is at war.</p>}
       {wars.map((w) => <WarCard key={w.id} war={w} />)}
+      {live.conferences.length > 0 && <h3 className="label">Peace talks<small>{live.conferences.length}</small></h3>}
+      {live.conferences.map((c) => <TalksCard key={c.war.id} conference={c} />)}
+      <PastWars />
       <h3 className="label">Alliances<small>{alliances.length || ''}</small></h3>
       {alliances.length === 0 && <p className="hint">No nations have joined forces yet.</p>}
       {alliances.map((f) => (
         <article key={f.id} className="card-box">
-          <h4><i className="dot" style={{ background: allianceColor(f.color) }} />{f.name}</h4>
+          <h4><i className="dot" style={{ background: allianceColor(f.color) }} /><button type="button" title="Show the details of this alliance" onClick={() => showAlliance(f.id)}>{f.name}</button></h4>
           <small>{f.members.length} members, {IDEOLOGY_INFO[f.ideology].adjective.toLowerCase()}, since {yearOf(f.since)}</small>
           <Flags nations={[f.leader, ...f.members.filter((m) => m !== f.leader && live.nations[m].overlord === NONE), ...f.members.filter((m) => m !== f.leader && live.nations[m].overlord !== NONE)]} />
         </article>
@@ -44,25 +47,49 @@ export function WarList() {
 
 const yearOf = (day: number) => getApp().calendar?.date(day).year ?? '';
 
-/** Looks at the hardest fighting of a war, or at the land it is about. */
-function showWar(war: War): void {
-  const { frame, game, live } = getApp();
-  if (!frame || !game || !live) return;
-  const sides = new Map(war.members.map((m) => [m.nation, m.attacker]));
-  let best = -1;
-  let most = 0;
-  for (let b = 0; b < frame.battles.length; b += BATTLE_SIZE) {
-    const [province, , attacker, defender, , ours, theirs] = frame.battles.subarray(b, b + BATTLE_SIZE);
-    if (!sides.has(attacker) || !sides.has(defender) || ours + theirs <= most) continue;
-    most = ours + theirs;
-    best = province;
-  }
-  if (best >= 0) flyTo(game.provinces.center[best * 2], game.provinces.center[best * 2 + 1], 3);
-  else {
-    const goal = war.goals.find((g) => g.states.length > 0);
-    if (goal) showState(goal.states[0]);
-    else showNation(war.defender);
-  }
+function TalksCard({ conference: c }: { conference: Conference }) {
+  const game = useApp((s) => s.game!);
+  const lead = game.nations[c.winner === 'defender' ? c.war.defender : c.war.attacker]?.name;
+  const asked = c.demands.length;
+  return (
+    <article className="card-box talks">
+      <h4><button type="button" title="Show the details of this war" onClick={() => showWarDetail(c.war.id)}>{c.war.name}</button></h4>
+      <small>{lead}’s side has won · {asked === 0 ? 'nothing asked yet' : `${asked} ${asked === 1 ? 'demand' : 'demands'} so far`}</small>
+      <button type="button" className="btn small" onClick={() => showPeace(c.war.id)}>Sit in</button>
+    </article>
+  );
+}
+
+const SHOWN_WARS = 8;
+
+/** Wars that are over, the latest first. */
+function PastWars() {
+  const past = useApp((s) => s.pastWars);
+  const [all, setAll] = useState(false);
+  if (past.length === 0) return null;
+  const shown = past.slice(all ? 0 : -SHOWN_WARS).reverse();
+  return (
+    <>
+      <h3 className="label">Past wars<small>{past.length}</small></h3>
+      <ul className="past">{shown.map((w) => <PastRow key={w.id} war={w} />)}</ul>
+      {past.length > SHOWN_WARS && <button type="button" className="link more" onClick={() => setAll(!all)}>{all ? 'Show only the latest' : `Show all ${past.length}`}</button>}
+    </>
+  );
+}
+
+function PastRow({ war: w }: { war: PastWar }) {
+  const name = useApp((s) => s.game!.nations[w.winner === 'defender' ? w.defender : w.attacker]?.name);
+  const [from, to] = [yearOf(w.since), yearOf(w.ended)];
+  return (
+    <li>
+      <button type="button" title="Show how this war went" onClick={() => showWarDetail(w.id)}>
+        <b>{w.name}</b>
+        <small>{from === to ? from : `${from}–${to}`}</small>
+        <span className="won">{w.winner === null ? 'No winner' : `Victory for ${name}`}</span>
+        <small>{formatPeople(w.members.reduce((sum, m) => sum + m.deaths, (w.gone?.[0] ?? 0) + (w.gone?.[1] ?? 0)))} dead</small>
+      </button>
+    </li>
+  );
 }
 
 export function WarCard({ war }: { war: War }) {
@@ -74,7 +101,7 @@ export function WarCard({ war }: { war: War }) {
   const color = (n: number) => `rgb(${game.nations[n]?.color.join(' ')})`;
   return (
     <article className="card-box war">
-      <h4><button type="button" title="Look at the fighting" onClick={() => showWar(war)}>{war.name}</button></h4>
+      <h4><button type="button" title="Show the details of this war" onClick={() => showWarDetail(war.id)}>{war.name}</button></h4>
       <div className="sides">
         <SideOf side={attackers} title="Attack" />
         <SideOf side={defenders} title="Defend" />

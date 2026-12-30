@@ -38,9 +38,10 @@ export interface Training {
 /** What a nation fights for. */
 /**
  * Claims are for land of its own people, borders for a small piece of a neighbour's land in a short war, liberation for
- * peoples under foreign rule, and humbling for a rival that has grown too dangerous.
+ * peoples under foreign rule, and humbling for a rival that has grown too dangerous. Alliance wars are led by the leader
+ * of one alliance to break up another.
  */
-export type GoalKind = 'claim' | 'border' | 'conquer' | 'liberate' | 'humble' | 'puppet' | 'topple' | 'free' | 'civil';
+export type GoalKind = 'claim' | 'border' | 'conquer' | 'liberate' | 'humble' | 'puppet' | 'topple' | 'free' | 'civil' | 'alliance';
 export interface Goal {
   kind: GoalKind;
   by: number;
@@ -49,6 +50,8 @@ export interface Goal {
   states: number[];
   /** Why now, in words that follow the goal. */
   why?: string;
+  /** The alliance that it wants to break up. */
+  alliance?: { id: number; name: string };
 }
 
 export interface Nation {
@@ -60,6 +63,10 @@ export interface Nation {
   founded: number;
   /** Position in the list of cities, or -1. */
   capital: number;
+  /** The capital it would choose: it moves back there when the city is its own again. */
+  homeCapital: number;
+  /** The city it is run from while an enemy holds the capital, or -1. */
+  seat: number;
   /** Position in IDEOLOGIES, and the followers of each camp, which add up to 1. */
   ideology: number;
   support: number[];
@@ -95,6 +102,10 @@ export interface Nation {
   exhaustion: number;
   /** How dangerous its conquests make it look, from 0 up. */
   menace: number;
+  /** From 0 to 1: how shaken the nation still is by a war that it lost. It fades with the years. */
+  defeat: number;
+  /** The day until which hard times last, or 0 when times are normal. */
+  slump: number;
   plot: { goal: Goal; until: number } | null;
   /** States of each war goal are kept there; this is a landing in the making. */
   landing: { from: number; to: number; units: number[]; since: number; sailing: boolean } | null;
@@ -117,6 +128,8 @@ export interface Division {
   strength: number;
   /** How well it has dug in, from 0 to 1. */
   dug: number;
+  /** The day it was last attacked. */
+  hit: number;
   skill: number;
   /** How well it is supplied, from 0 to 1. */
   supply: number;
@@ -125,6 +138,8 @@ export interface Division {
   retreating: boolean;
   /** True when it joins an attack but will not move in. */
   support: boolean;
+  /** For volunteers: the nation that lent this division and gets it back. */
+  from?: number;
 }
 
 export interface Battle {
@@ -146,6 +161,8 @@ export interface Member {
   score: number;
   deaths: number;
   beaten: boolean;
+  /** Day it joined, when that was after the war began. */
+  since?: number;
 }
 
 export interface War {
@@ -157,8 +174,16 @@ export interface War {
   defender: number;
   members: Member[];
   goals: Goal[];
+  /** Allies who have been called to arms, whether they came or not. */
+  asked: number[];
   /** Day when land last changed hands. */
   moved: number;
+  /** The side that has everything it went to war for, since when, and whether its offer of peace was turned down. */
+  held?: { attacker: boolean; since: number; refused?: boolean };
+  /** The dead of nations that have left the war, on the attackers' side and on the other. */
+  gone?: [number, number];
+  /** Day when so many had joined that it became a great war. */
+  great?: number;
 }
 
 export interface Faction {
@@ -180,6 +205,82 @@ export interface Pact {
   b: number;
   until: number;
 }
+
+/** What a winner asks for at the peace table. */
+export type DemandKind = 'home' | 'goal' | 'land' | 'liberate' | 'subject' | 'topple' | 'humble' | 'fate' | 'reparations' | 'peoples' | 'dissolve';
+export interface Demand {
+  nation: number;
+  kind: DemandKind;
+  /** The loser it is asked of, or -1. */
+  target: number;
+  states: number[];
+  /** Peace points that it cost. */
+  cost: number;
+  text: string;
+}
+
+/** A winner at the peace table and the points it has left to spend. */
+export interface Seat {
+  nation: number;
+  points: number;
+  start: number;
+  /** True when it went to war for something: that costs it half. */
+  goal: boolean;
+  /** States it took so far. */
+  took: number;
+  /** True once it wants nothing more. */
+  done: boolean;
+  /** True once it has asked for reparations, whether it got them or not. */
+  asked: boolean;
+}
+
+/** A peace conference: the winners take turns, one demand at a time, until nobody wants more. */
+export interface Conference {
+  war: War;
+  winner: 'attacker' | 'defender';
+  /** Day it began. */
+  day: number;
+  seats: Seat[];
+  losers: number[];
+  /** Losers who surrendered, and those who lost enough to have to give in to anything. */
+  crushed: number[];
+  broken: number[];
+  /** Losers whose fate has been decided. */
+  decided: number[];
+  /** The states that can change hands, and the winner whose army held each when the fighting stopped, or NONE. */
+  free: number[];
+  holders: number[];
+  /** Positions in war.goals that are still to be met. */
+  goals: number[];
+  greedy: boolean;
+  defending: boolean;
+  demands: Demand[];
+  /** Position in seats of whoever asks next. */
+  next: number;
+  /** True when the game stops so that the player can watch it. */
+  watched: boolean;
+}
+
+/** A war that is over, for the history. */
+export interface PastWar {
+  id: number;
+  name: string;
+  since: number;
+  ended: number;
+  attacker: number;
+  defender: number;
+  winner: 'attacker' | 'defender' | null;
+  members: Member[];
+  goals: Goal[];
+  gone?: [number, number];
+  /** The peace conference, if there was one. */
+  seats: Seat[];
+  demands: Demand[];
+  terms: string[];
+}
+
+/** Which peace conferences stop the game so that the player can watch them. */
+export type WatchPeace = 'big' | 'all' | 'never';
 
 /** What a beaten nation signed: to pay part of what its factories make, or to keep only a small army. */
 export type TreatyKind = 'reparations' | 'disarmed';
@@ -247,6 +348,10 @@ export interface SimState {
   tension: number;
   nextId: number;
   log: HistoryEntry[];
+  /** Peace conferences that are still going on, and every war that is over. */
+  conferences: Conference[];
+  pastWars: PastWar[];
+  watchPeace: WatchPeace;
 }
 
 /** Pieces of connected land, numbered from 1 up: the number of every land province, and the ports of each piece. */
@@ -450,12 +555,17 @@ export class Sim {
     return first === undefined ? NONE : this.map.states[first].key;
   }
 
+  /** Where the government sits: the capital, or the city it fled to. */
+  seatProvince(nation: Nation): number {
+    return nation.seat >= 0 ? this.map.cityProvince[nation.seat] : this.capitalProvince(nation);
+  }
+
   // ---- divisions -----------------------------------------------------------------------------------
 
   addDivision(nation: number, kind: number, province: number, strength = 1, skill = 0.2): Division {
     const d: Division = {
       id: this.state.nextId++, nation, kind, province, path: [], left: 0, arrives: 0,
-      org: DIVISIONS[kind].org * 0.6, strength, dug: 0, skill, supply: 1, battle: -1, retreating: false, support: false,
+      org: DIVISIONS[kind].org * 0.6, strength, dug: 0, hit: 0, skill, supply: 1, battle: -1, retreating: false, support: false,
     };
     this.state.divisions.set(d.id, d);
     this.units[province].push(d);

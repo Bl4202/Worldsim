@@ -2,7 +2,7 @@ import { DIVISIONS, GROUND, INFANTRY } from '../../content/forces.ts';
 import { TRAITS, type Trait } from '../../content/leaders.ts';
 import { LINK } from '../../mapbuild/links.ts';
 import { TERRAINS } from '../../mapbuild/provinces.ts';
-import { type Battle, type Division, NONE, type Sim } from '../world.ts';
+import { type Battle, type Division, type Nation, NONE, type Sim } from '../world.ts';
 import { bury, halt, linkBetween, setOut } from './movement.ts';
 
 const TERRAIN = TERRAINS.map((t) => GROUND[t]);
@@ -14,7 +14,16 @@ const [HIT_WARDED, HIT_OPEN] = [0.1, 0.4];
 /** Organisation and health that every hit costs. */
 const [ORG_PER_HIT, HEALTH_PER_HIT] = [0.24, 0.1];
 /** How much harder a dug-in division holds, and any division that defends its own land. */
-const [ENTRENCHED, HOME_GROUND] = [0.45, 1.15];
+const [ENTRENCHED, HOME_GROUND] = [0.38, 1.1];
+/** How much of its trenches a defending division loses in an hour of battle. Attack after attack leaves it in the open. */
+const TRENCH_WEAR = 0.004;
+/** What a worn-out army loses: how hard it holds, and how much faster it gives way when attacked. */
+const [WEARY_HOLD, WEARY_BREAK] = [0.4, 1.2];
+/**
+ * How war weary a nation's army is, from 0 to 1. Nations rarely get past a fifth of full exhaustion, so it counts
+ * long before that.
+ */
+export const weariness = (n: Nation): number => Math.max(0, Math.min(1, (n.exhaustion - 0.02) * 6));
 /** Below this part of its organisation a division falls back. */
 const BREAKING = 0.05;
 
@@ -62,7 +71,7 @@ function lines(sim: Sim, attackers: Division[], province: number, defenders: Div
     return vigor(sim, d) * ground.attack * (CROSSING[(link < 0 ? LINK.land : map.kind[link]) as 0] ?? 1);
   });
   const owner = sim.state.owner[map.stateOf[province]];
-  const hold = theirs.map((d) => vigor(sim, d) * (1 + ENTRENCHED * d.dug) * (d.nation === owner ? HOME_GROUND : 1));
+  const hold = theirs.map((d) => vigor(sim, d) * (1 + ENTRENCHED * d.dug) * (d.nation === owner ? HOME_GROUND : 1) * (1 - WEARY_HOLD * weariness(sim.nation(d.nation))));
   return { ours, theirs, push, hold };
 }
 
@@ -90,7 +99,8 @@ export function forecast(sim: Sim, attackers: Division[], province: number, defe
   if (attackers.length === 0) return 0;
   const { ours, theirs, push, hold } = lines(sim, attackers, province, defenders);
   const stamina = (list: Division[]) => list.reduce((sum, d) => sum + Math.max(0, d.org - BREAKING * DIVISIONS[d.kind].org), 0);
-  const defendersLast = stamina(defenders) / Math.max(1e-9, expected(ours, push, theirs, hold, 'defense'));
+  const giveWay = 1 + WEARY_BREAK * weariness(sim.nation(defenders[0].nation));
+  const defendersLast = stamina(defenders) / Math.max(1e-9, giveWay * expected(ours, push, theirs, hold, 'defense'));
   const attackersLast = stamina(attackers) / Math.max(1e-9, expected(theirs, hold, ours, push, 'breakthrough'));
   return attackersLast / Math.max(1e-9, defendersLast);
 }
@@ -124,6 +134,8 @@ function fight(sim: Sim, battle: Battle): void {
   const { ours, theirs, push, hold } = lines(sim, attackers, province, defenders);
 
   const strike = (from: Division[], power: number[], to: Division[], shield: number[], ward: 'defense' | 'breakthrough') => {
+    // Only those who have to hold their ground give way sooner when their nation is worn out.
+    const defending = ward === 'defense';
     const received = new Float64Array(to.length);
     from.forEach((d, i) => {
       const t = rng.int(to.length);
@@ -135,7 +147,7 @@ function fight(sim: Sim, battle: Battle): void {
       const kind = DIVISIONS[d.kind];
       const warded = Math.min(received[t], (kind[ward] / 10) * shield[t]);
       const hits = (warded * HIT_WARDED + (received[t] - warded) * HIT_OPEN) * rng.range(0.6, 1.4);
-      d.org -= hits * ORG_PER_HIT;
+      d.org -= hits * ORG_PER_HIT * (defending ? 1 + WEARY_BREAK * weariness(sim.nation(d.nation)) : 1);
       const loss = Math.min(d.strength, (hits * HEALTH_PER_HIT) / kind.health);
       d.strength -= loss;
       d.skill = Math.min(1, d.skill + 0.0002);
@@ -146,6 +158,10 @@ function fight(sim: Sim, battle: Battle): void {
   };
   strike(ours, push, theirs, hold, 'defense');
   strike(theirs, hold, ours, push, 'breakthrough');
+  for (const d of theirs) {
+    d.dug = Math.max(0, d.dug - TRENCH_WEAR);
+    d.hit = state.day;
+  }
 
   const ratio = forecast(sim, attackers, province, defenders);
   battle.odds = ratio / (1 + ratio);

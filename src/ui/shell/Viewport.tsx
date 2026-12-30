@@ -4,11 +4,15 @@ import { getApp, lightDay, type Live, mapStyle, nightHeld, repaints, setApp, set
 import type { WorldMap } from '../../mapbuild/buildTerrain.ts';
 import { GameMap } from '../../render/gameMap.ts';
 import { Icon } from '../icons.tsx';
+import { AlliancePanel } from '../panels/AlliancePanel.tsx';
 import { Legend } from '../panels/Legend.tsx';
 import { NationPanel } from '../panels/NationPanel.tsx';
 import { StatePanel } from '../panels/StatePanel.tsx';
+import { leavePeace, PeaceWindow } from '../panels/PeaceWindow.tsx';
+import { WarWindow } from '../panels/WarWindow.tsx';
 import { WorldData } from '../panels/WorldData.tsx';
 import { MapMarks } from './MapMarks.tsx';
+import { PeaceMarks } from './PeaceMarks.tsx';
 import { MapTooltip } from './MapTooltip.tsx';
 import { ModeBar } from './ModeBar.tsx';
 import { News } from './News.tsx';
@@ -46,10 +50,14 @@ export function Viewport({ world }: { world: WorldMap }) {
     };
     follow();
     let atWar = '';
+    let subjects = '';
     const showWars = (live: Live | null) => {
       const now = [...new Set(live?.wars.flatMap((w) => w.members.filter((m) => !m.beaten).map((m) => m.nation)))].sort((a, b) => a - b);
       if (now.join() !== atWar) map.setAtWar(new Set(now));
       atWar = now.join();
+      const overlords = live?.nations.map((n) => n.overlord) ?? [];
+      if (overlords.join() !== subjects) map.setOverlords(overlords);
+      subjects = overlords.join();
     };
     // The simulation may have reported before the map was ready.
     const { game, frame, live } = getApp();
@@ -64,7 +72,13 @@ export function Viewport({ world }: { world: WorldMap }) {
       if (s.day !== before.day || s.light !== before.light) follow();
       if (s.selection !== before.selection || s.hoverProvince !== before.hoverProvince) map.setHighlight({ ...s.selection, hoveredState: stateAt(s.hoverProvince) });
     });
-    const escape = (e: KeyboardEvent) => e.key === 'Escape' && clearSelection();
+    const escape = (e: KeyboardEvent) => {
+      if (e.key !== 'Escape') return;
+      // The peace conference and the war window lie on top, so they close first.
+      if (getApp().peace !== null) leavePeace();
+      else if (getApp().war !== null) setApp({ war: null });
+      else clearSelection();
+    };
     window.addEventListener('keydown', escape);
     return () => {
       stop();
@@ -83,6 +97,7 @@ export function Viewport({ world }: { world: WorldMap }) {
         <canvas ref={canvas} className={tool} aria-label="World map" />
         <canvas ref={armies} className="armies" aria-hidden="true" />
         <MapMarks />
+        <PeaceMarks />
         <News />
         <MapTooltip stage={stage} />
       </div>
@@ -94,6 +109,7 @@ export function Viewport({ world }: { world: WorldMap }) {
             {panel === 'state' && <StatePanel />}
             {panel === 'legend' && <Legend />}
             {panel === 'data' && <WorldData world={world} />}
+            {panel === 'alliance' && <AlliancePanel />}
           </div>
         )}
         <div className="pulls">
@@ -104,6 +120,8 @@ export function Viewport({ world }: { world: WorldMap }) {
       </div>
       <ModeBar />
       <SidePulls />
+      <WarWindow />
+      <PeaceWindow />
     </main>
   );
 }

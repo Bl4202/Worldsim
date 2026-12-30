@@ -4,7 +4,9 @@ import { titleOf } from '../../content/leaders.ts';
 import { familyOf } from '../../content/governments.ts';
 import type { Rng } from '../../shared/rng.ts';
 import type { Nation, Sim } from '../world.ts';
+import { newRulers } from './diplomacy.ts';
 import { traitSum } from './economy.ts';
+import { stuck } from './fatigue.ts';
 import { civilWar } from './unrest.ts';
 
 const TERM_YEARS = 4;
@@ -33,7 +35,8 @@ function stabilityGoal(sim: Sim, n: Nation): number {
     people += state.population[s];
     restless += state.population[s] * (1 - state.loyalty[s]);
   }
-  return 0.42 + 0.55 * (n.support[n.ideology] - 0.3) + traitSum(n, 'stability') + CONSCRIPTION[n.conscription].stability - 0.45 * n.exhaustion - 0.35 * (people > 0 ? restless / people : 0)
+  return 0.48 + 0.55 * (n.support[n.ideology] - 0.3) + traitSum(n, 'stability') + CONSCRIPTION[n.conscription].stability - 0.45 * n.exhaustion - 0.35 * (people > 0 ? restless / people : 0)
+    - 0.22 * n.defeat - (n.slump > 0 ? 0.12 : 0) - (sim.treaty('reparations', n.id) ? 0.05 : 0)
     + (n.ideology === COLLECTIVIST || n.ideology === NATIONALIST ? 0.06 : 0) + (n.overlord < sim.state.nations.length ? -0.05 : 0);
 }
 
@@ -43,22 +46,28 @@ function warSupportGoal(sim: Sim, n: Nation): number {
   return 0.22 + IDEOLOGY_INFO[n.ideology].warSupport + traitSum(n, 'warSupport') + 0.0035 * sim.state.tension + danger - 0.5 * n.exhaustion;
 }
 
+/** What every day of war adds to the exhaustion of a nation, and how much more one does that leads nowhere. */
+const [WAR_DAY, STUCK_DAY] = [0.00018, 0.0006];
+
 const clamp = (v: number, low = 0, high = 1) => Math.max(low, Math.min(high, v));
 
 /** Several days of politics in every nation. */
 export function politics(sim: Sim, days: number): void {
   const { state, rng } = sim;
   const { day, yearLength } = state;
+  const idle = new Set(state.wars.filter((w) => stuck(sim, w)).flatMap((w) => w.members.map((m) => m.nation)));
   for (const n of sim.living()) {
     n.power = Math.min(800, n.power + days * (1 + 0.8 * n.support[n.ideology] + 0.5 * n.stability));
     n.stability = clamp(n.stability + (stabilityGoal(sim, n) - n.stability) * 0.006 * days);
     n.warSupport = clamp(n.warSupport + (warSupportGoal(sim, n) - n.warSupport) * 0.012 * days);
     const { points, lost, own } = sim.totals;
     if (sim.fighting(n.id)) {
-      const pain = 0.00018 + 0.0011 * (points[n.id] > 0 ? lost[n.id] / points[n.id] : 0) + 0.004 * (n.fallen / Math.max(1, own[n.id] * 0.05)) * 0.1;
+      const pain = WAR_DAY + (idle.has(n.id) ? STUCK_DAY : 0) + 0.0011 * (points[n.id] > 0 ? lost[n.id] / points[n.id] : 0) + 0.004 * (n.fallen / Math.max(1, own[n.id] * 0.05)) * 0.1;
       n.exhaustion = clamp(n.exhaustion + pain * days);
     } else n.exhaustion = clamp(n.exhaustion - 0.0009 * days);
     n.menace = Math.max(0, n.menace - 0.0004 * days);
+    n.defeat = Math.max(0, n.defeat - days / (DEFEAT_YEARS * yearLength));
+    hardTimes(sim, n, days);
     // Nobody can keep a war economy without a reason that people believe in.
     if (n.economy > 0 && n.warSupport < ECONOMY[n.economy].warSupport - 0.15) n.economy--;
 
@@ -68,6 +77,26 @@ export function politics(sim: Sim, days: number): void {
     if (n.election > 0 && day >= n.election) elect(sim, n);
     else if (n.stability < 0.3 && !sim.fighting(n.id)) unrest(sim, n, days);
   }
+}
+
+/** Years until a lost war is forgotten, and the chance per year that an untroubled economy falls on hard times. */
+const DEFEAT_YEARS = 4;
+const SLUMP_RISK = 0.012;
+
+/** An economy can fail. War, defeat and reparations make that much more likely. */
+function hardTimes(sim: Sim, n: Nation, days: number): void {
+  const { state, rng } = sim;
+  const weight = bigNation(sim, n) ? 1 : 0;
+  if (n.slump > 0) {
+    if (state.day < n.slump) return;
+    n.slump = 0;
+    sim.record('politics', 0, `${n.name} comes out of its hard times.`, [n.id], sim.capitalState(n));
+    return;
+  }
+  const risk = SLUMP_RISK * (1 + 4 * n.exhaustion + 2 * n.defeat + (sim.treaty('reparations', n.id) ? 1.5 : 0));
+  if (!rng.chance((days / state.yearLength) * risk)) return;
+  n.slump = state.day + Math.round(rng.range(1, 2.5) * state.yearLength);
+  sim.record('politics', weight, `Hard times hit ${n.name}: businesses fail and people go without work.`, [n.id], sim.capitalState(n));
 }
 
 /** What people think shifts with the news, the neighbours, and time. */
@@ -142,6 +171,8 @@ export function takeOver(sim: Sim, n: Nation, ideology: number, force: boolean):
   n.stability = Math.min(0.9, n.stability + (force ? 0.12 : 0.05));
   n.election = ideology === LIBERAL ? state.day + TERM_YEARS * state.yearLength : ideology === TRADITIONAL && n.election > 0 && !force ? n.election : 0;
   n.plot = null;
+  // New rulers may want nothing to do with the old government's friends.
+  newRulers(sim, n, force);
 }
 
 /** Governments without support can be thrown out, or split the nation. */

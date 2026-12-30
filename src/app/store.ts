@@ -6,10 +6,10 @@ import type { GuideId, MapStyle } from '../render/mapRenderer.ts';
 import type { ProjectionId } from '../render/mapView.ts';
 import type { GameWorld } from '../mapbuild/gameWorld.ts';
 import type { Frame, Report } from '../sim/report.ts';
-import type { HistoryEntry } from '../sim/world.ts';
+import type { HistoryEntry, PastWar, WatchPeace } from '../sim/world.ts';
 import { Calendar } from '../shared/calendar.ts';
 import { isScale, mapMode, type MapModeId, paintAreas, type Painted, paintedFrom, type PaintSource } from './mapModes.ts';
-import { startSimulation, stopSimulation } from './simulation.ts';
+import { order, startSimulation, stopSimulation } from './simulation.ts';
 import { type NationFacts, nationFacts } from './worldFacts.ts';
 
 export type OverlayId = 'borders' | 'names' | 'cities' | 'armies' | 'rivers' | 'relief' | 'plateLines' | 'sunlight';
@@ -46,10 +46,12 @@ export const CLOCK_LIGHT = { dayOfYear: null, hour: null };
 interface Preferences {
   side: SidePanel | null;
   sliders: boolean;
+  /** Which peace conferences stop the game. */
+  watchPeace: WatchPeace;
 }
 
 /** The part of the simulation's reports that replaces the one before. */
-export type Live = Omit<Report, 'log' | 'labels' | 'opinions'>;
+export type Live = Omit<Report, 'log' | 'labels' | 'opinions' | 'ended'>;
 
 interface AppState extends Preferences {
   screen: 'start' | 'loading' | 'map';
@@ -70,6 +72,10 @@ interface AppState extends Preferences {
   frame: Frame | null;
   controller: Uint16Array | null;
   history: HistoryEntry[];
+  /** Every war that is over, the oldest first. */
+  pastWars: PastWar[];
+  /** The war whose peace conference is open, and whether time ran before it stopped the game. */
+  peace: { war: number; resume: boolean } | null;
   opinions: Report['opinions'];
   simulationError: string | null;
 
@@ -99,13 +105,16 @@ interface AppState extends Preferences {
   ruler: Place[];
 
   /** What is open in the drawer over the left of the map. */
-  panel: 'nation' | 'state' | 'legend' | 'data' | null;
+  panel: 'nation' | 'state' | 'legend' | 'data' | 'alliance' | null;
+  /** The alliance that the drawer is about, and the war whose window is open over the map. */
+  alliance: number | null;
+  war: number | null;
   tab: string | null;
 }
 
 const PREFERENCES = 'worldsim.preferences';
 function savedPreferences(): Preferences {
-  const usual: Preferences = { side: 'nations', sliders: true };
+  const usual: Preferences = { side: 'nations', sliders: true, watchPeace: 'big' };
   try {
     return { ...usual, ...JSON.parse(localStorage.getItem(PREFERENCES) ?? '{}') };
   } catch {
@@ -128,6 +137,8 @@ export const useApp = create<AppState>(() => ({
   frame: null,
   controller: null,
   history: [],
+  pastWars: [],
+  peace: null,
   opinions: null,
   simulationError: null,
   mode: 'natural',
@@ -158,16 +169,19 @@ export const useApp = create<AppState>(() => ({
   hoverProvince: null,
   ruler: [],
   panel: null,
+  alliance: null,
+  war: null,
   tab: null,
 }));
 
 export const setApp = useApp.setState;
 export const getApp = useApp.getState;
 
-useApp.subscribe(({ side, sliders }, before) => {
-  if (side === before.side && sliders === before.sliders) return;
+useApp.subscribe(({ side, sliders, watchPeace }, before) => {
+  if (watchPeace !== before.watchPeace) order({ type: 'watchPeace', watch: watchPeace });
+  if (side === before.side && sliders === before.sliders && watchPeace === before.watchPeace) return;
   try {
-    localStorage.setItem(PREFERENCES, JSON.stringify({ side, sliders }));
+    localStorage.setItem(PREFERENCES, JSON.stringify({ side, sliders, watchPeace }));
   } catch {
     // Without storage the layout simply starts fresh next time.
   }
@@ -258,6 +272,8 @@ export function openWorld(world: WorldMap): void {
     frame: null,
     controller: null,
     history: [],
+    pastWars: [],
+    peace: null,
     opinions: null,
     simulationError: null,
     mode: game ? 'political' : 'natural',
@@ -272,6 +288,8 @@ export function openWorld(world: WorldMap): void {
     hover: null,
     hoverProvince: null,
     panel: null,
+    alliance: null,
+    war: null,
     tab: null,
   });
   if (game && economy) {

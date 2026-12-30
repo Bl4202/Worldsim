@@ -33,7 +33,7 @@ export function* problems(sim: Sim): Iterable<string> {
     if (n.id !== nations.indexOf(n)) yield `${n.name} has the wrong number`;
     if (!n.alive) continue;
     for (const [k, v] of Object.entries({ power: n.power, fallen: n.fallen, deaths: n.deaths, fleet: n.fleet, menace: n.menace })) if (bad(v)) yield `${n.name} has ${v} ${k}`;
-    for (const [k, v] of Object.entries({ stability: n.stability, warSupport: n.warSupport, exhaustion: n.exhaustion, autonomy: n.autonomy })) if (bad(v, 0, 1.1)) yield `${n.name} has ${k} ${v}`;
+    for (const [k, v] of Object.entries({ stability: n.stability, warSupport: n.warSupport, exhaustion: n.exhaustion, autonomy: n.autonomy, defeat: n.defeat })) if (bad(v, 0, 1.1)) yield `${n.name} has ${k} ${v}`;
     if (n.stock.some((v) => bad(v))) yield `${n.name} has ${n.stock} in store`;
     if (Math.abs(n.support.reduce((a, b) => a + b, 0) - 1) > 1e-6 || n.support.some((v) => bad(v, 0, 1))) yield `${n.name} has followers ${n.support}`;
     if (Math.abs(n.lines.reduce((a, b) => a + b, 0) - 1) > 1e-6) yield `${n.name} makes ${n.lines}`;
@@ -83,7 +83,7 @@ export function fingerprint(sim: Sim): string {
   const { state } = sim;
   for (const list of [state.owner, state.home, state.controller, state.loyalty, state.population, state.civilian, state.military, state.memory]) for (const v of list) add(v);
   for (const d of state.divisions.values()) for (const v of [d.id, d.nation, d.province, d.org, d.strength, d.supply, d.arrives]) add(v);
-  for (const n of state.nations) for (const v of [n.ideology, n.stability, n.power, n.fleet, n.tech, n.deaths, ...n.stock, ...n.support]) add(v);
+  for (const n of state.nations) for (const v of [n.ideology, n.stability, n.defeat, n.slump, n.power, n.fleet, n.tech, n.deaths, ...n.stock, ...n.support]) add(v);
   for (const v of [state.day, state.hour, state.tension, state.nextId, state.log.length, state.treaties.length, ...sim.rng.save()]) add(v);
   return (h >>> 0).toString(16).padStart(8, '0');
 }

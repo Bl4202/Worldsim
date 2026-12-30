@@ -1,18 +1,23 @@
 import { DIVISIONS, INFANTRY, MILITIA } from '../../content/forces.ts';
-import { IDEOLOGY_INFO, SYMPATHY } from '../../content/ideologies.ts';
+import { IDEOLOGY_INFO } from '../../content/ideologies.ts';
 import { freshColor } from '../../mapbuild/nationColors.ts';
 import { distanceKm } from '../map.ts';
 import { type Nation, NONE, type Sim } from '../world.ts';
 import { agree, release } from './diplomacy.ts';
 import { muster } from './economy.ts';
+import { cause, moods } from './loyalty.ts';
 import { leaveWars, tidy } from './peace.ts';
 import { startingSupport } from './politics.ts';
 import { declareWar } from './war.ts';
 
 /** Years until people feel at home in a nation that took their land. */
 const NEW_HOME_YEARS = 28;
+/** Years after a conquest in which the people keep their heads down, however much they mind. */
+const SETTLE_YEARS = 3;
 /** What rebels can put up next to the army they rise against, in a civil war and for freedom; and a government next to the rebels. */
-const [CIVIL_ARMY, FREEDOM_ARMY, LOYAL_ARMY] = [1.02, 0.58, 0.9];
+const [CIVIL_ARMY, FREEDOM_ARMY] = [1.1, 0.32];
+/** How large an army loyal people give a government next to the rebels, in a civil war and against a rising. */
+const [LOYAL_ARMY, LOYAL_IN_RISING] = [0.75, 0.95];
 /** The part of the people that can take up arms at once. */
 const RISING = 0.05;
 
@@ -26,14 +31,15 @@ function found(sim: Sim, name: string, government: string, ideology: number, sta
   const { support } = startingSupport(rng, government);
   support[ideology] = 0.6 + Math.max(0, ...support);
   const total = support.reduce((a, b) => a + b, 0);
+  const capital = cities.length > 0 ? cities.reduce((a, b) => (sim.points(b) > sim.points(a) ? b : a)) : -1;
   const n: Nation = {
     id: state.nations.length, name, government, alive: true, founded: state.day, ideology, support: support.map((v) => v / total),
     color: freshColor(state.nations.filter((o) => o.alive).map((o) => o.color), [...near].map((o) => sim.nation(o).color)),
-    capital: cities.length > 0 ? cities.reduce((a, b) => (sim.points(b) > sim.points(a) ? b : a)) : -1,
+    capital, homeCapital: capital, seat: -1,
     leader: sim.people.leader(rng, states[0], state.day, state.yearLength),
     election: ideology === 0 ? state.day + 4 * state.yearLength : 0,
     stability: 0.6, warSupport: 0.7, power: 100, conscription: 2, economy: 2, fallen: 0, deaths: 0, stock: [0, 0, 0, 0], lines: [0.8, 0.2, 0, 0],
-    training: [], projects: [], tech: from.tech - 0.5, fleet: 0, overlord: NONE, autonomy: 0, faction: -1, beaten: false, exhaustion: 0, menace: 0,
+    training: [], projects: [], tech: from.tech - 0.5, fleet: 0, overlord: NONE, autonomy: 0, faction: -1, beaten: false, exhaustion: 0, menace: 0, defeat: 0, slump: 0,
     plot: null, landing: null, rebelOf,
   };
   sim.welcome(n);
@@ -123,7 +129,7 @@ export function civilWar(sim: Sim, n: Nation, rival: number): boolean {
   n.support[rival] *= 0.4;
   const total = n.support.reduce((a, b) => a + b, 0);
   n.support = n.support.map((v) => v / total);
-  declareWar(sim, rebels.id, n.id, { kind: 'civil', by: rebels.id, target: n.id, states: [] });
+  declareWar(sim, rebels.id, n.id, { kind: 'civil', by: rebels.id, target: n.id, states: [], why: cause(sim, n) || undefined });
   tidy(sim);
   return true;
 }
@@ -135,14 +141,16 @@ export function revive(sim: Sim, id: number, states: number[], ideology: number)
   const from = sim.nation(state.owner[states[0]]);
   Object.assign(n, {
     alive: true, founded: state.day, ideology, stability: 0.6, warSupport: 0.6, power: 100, conscription: 1, economy: 1, fallen: 0, stock: [0, 0, 0, 0], training: [], projects: [],
-    tech: from.tech - 0.5, fleet: 0, overlord: NONE, autonomy: 0, faction: -1, beaten: false, exhaustion: 0, menace: 0, plot: null, landing: null,
+    tech: from.tech - 0.5, fleet: 0, overlord: NONE, autonomy: 0, faction: -1, beaten: false, exhaustion: 0, menace: 0, defeat: 0, slump: 0, plot: null, landing: null,
     leader: sim.people.leader(rng, states[0], state.day, state.yearLength), election: ideology === 0 ? state.day + 4 * state.yearLength : 0,
   } satisfies Partial<Nation>);
   n.support[ideology] = Math.max(0.45, n.support[ideology]);
   const total = n.support.reduce((a, b) => a + b, 0);
   n.support = n.support.map((v) => v / total);
   const cities = states.flatMap((s) => sim.world.states[s].cities);
-  if (!cities.includes(n.capital)) n.capital = cities.length > 0 ? cities.reduce((a, b) => (sim.points(b) > sim.points(a) ? b : a)) : -1;
+  if (cities.includes(n.homeCapital)) n.capital = n.homeCapital;
+  else if (!cities.includes(n.capital)) n.capital = cities.length > 0 ? cities.reduce((a, b) => (sim.points(b) > sim.points(a) ? b : a)) : -1;
+  n.seat = -1;
   sim.refresh();
   secede(sim, n, states);
   rise(sim, n, states, 1);
@@ -154,20 +162,18 @@ export function revive(sim: Sim, id: number, states: number[], ideology: number)
 export function unrestMonth(sim: Sim, days: number): void {
   const { state, map, rng } = sim;
   const angry = new Map<number, number[]>();
+  const { goal } = moods(sim);
   for (let s = 0; s < state.owner.length; s++) {
     const owner = state.owner[s];
     if (owner === NONE) continue;
-    const n = sim.nation(owner);
     const foreign = state.home[s] !== owner;
     const years = (state.day - state.taken[s]) / state.yearLength;
-    const goal = foreign
-      ? 0.12 + 0.35 * n.stability + 0.018 * years + 0.06 * (SYMPATHY[n.ideology][0] < 0 ? -1 : 1) - 0.3 * n.exhaustion
-      : 0.45 + 0.75 * n.stability - 0.25 * n.exhaustion;
-    state.loyalty[s] = Math.max(0, Math.min(1, state.loyalty[s] + (goal - state.loyalty[s]) * 0.0016 * days));
+    state.loyalty[s] = Math.max(0, Math.min(1, state.loyalty[s] + (goal[s] - state.loyalty[s]) * 0.0016 * days));
     if (foreign && years > NEW_HOME_YEARS && state.loyalty[s] > 0.6) {
       state.home[s] = owner;
       continue;
     }
+    if (foreign && years < SETTLE_YEARS) continue;
     const limit = foreign ? 0.34 : 0.4;
     if (state.loyalty[s] < limit && sim.holder(s) === owner) angry.set(owner, [...(angry.get(owner) ?? []), s]);
   }
@@ -176,8 +182,10 @@ export function unrestMonth(sim: Sim, days: number): void {
     if (!n.alive) continue;
     const start = rng.pick(states);
     const foreign = state.home[start] !== owner;
-    const weak = (sim.fighting(owner) ? 1.8 : 1) * (1.6 - n.stability);
-    const chance = (days / state.yearLength) * (foreign ? 0.09 : 0.035) * weak * Math.min(3, 0.6 + states.length * 0.15) * (n.ideology === 1 || n.ideology === 2 ? 0.7 : 1);
+    const weak = (sim.fighting(owner) ? 1.3 : 1) * (1.6 - n.stability);
+    // Without something that has happened to set them off, people grumble but stay at home. Conquered peoples need less.
+    const spark = cause(sim, n) !== '' ? 1 : foreign ? 0.2 : 0;
+    const chance = (days / state.yearLength) * spark * (foreign ? 0.08 : 0.06) * weak * Math.min(3, 0.6 + states.length * 0.15) * (n.ideology === 1 || n.ideology === 2 ? 0.7 : 1);
     if (!rng.chance(chance)) continue;
     const { home } = state;
     // Everyone nearby who feels the same joins in.
@@ -225,6 +233,8 @@ function rebel(sim: Sim, n: Nation, region: number[], foreign: boolean): void {
   const ideology = rng.pick([0, 1, 2, 3].filter((i) => i !== n.ideology));
   const rebels = foreign && home.rebelOf === NONE ? revive(sim, home.id, region, ideology) : split(sim, n, region, ideology);
   rise(sim, rebels, region, Math.max(1, FREEDOM_ARMY * worth(sim, n.id)));
+  // Loyal people stand by a government that has hardly any army left, so that it can at least fight for the land.
+  rise(sim, n, sim.statesOf[n.id], LOYAL_IN_RISING * worth(sim, rebels.id));
   // Soldiers of the old nation who stand there have to leave.
   for (const d of sim.army(n.id)) {
     if (d.province >= sim.map.land || state.controller[d.province] !== rebels.id) continue;
@@ -236,7 +246,7 @@ function rebel(sim: Sim, n: Nation, region: number[], foreign: boolean): void {
     if (back === NONE) sim.removeDivision(d);
     else sim.place(d, back);
   }
-  declareWar(sim, rebels.id, n.id, { kind: 'free', by: rebels.id, target: n.id, states: region });
+  declareWar(sim, rebels.id, n.id, { kind: 'free', by: rebels.id, target: n.id, states: region, why: cause(sim, n) || undefined });
   tidy(sim);
 }
 
@@ -256,7 +266,7 @@ export function subjects(sim: Sim, days: number): void {
     if (n.autonomy >= 1) {
       release(sim, n.id, `${n.name} becomes independent of ${lord.name}.`);
       agree(sim, 'peace', n.id, lord.id, 5);
-    } else if (n.autonomy > 0.35 && strength > 0.45 && !sim.fighting(n.id) && rng.chance(years * 0.5 * IDEOLOGY_INFO[n.ideology].ambition * (sim.fighting(lord.id) ? 3 : 1))) {
+    } else if (n.autonomy > 0.35 && strength > 0.45 && !sim.fighting(n.id) && cause(sim, lord) !== '' && rng.chance(years * 0.5 * IDEOLOGY_INFO[n.ideology].ambition * (sim.fighting(lord.id) ? 3 : 1))) {
       leaveWars(sim, n.id);
       declareWar(sim, n.id, lord.id, { kind: 'free', by: n.id, target: lord.id, states: [] });
       tidy(sim);

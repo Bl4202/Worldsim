@@ -209,7 +209,7 @@ export class MapRenderer {
   /** Tells the map who owns what and what everything is called. Call it again whenever that changes. */
   setWorld(game: GameWorld): void {
     this.names?.setWorld(game);
-    this.cities?.setCapitals(new Set(game.nations.filter((n) => n.states.length > 0).map((n) => n.capital)));
+    this.cities?.setCapitals(new Set(game.nations.filter((n) => n.states.length > 0).map((n) => ((n.seat ?? -1) >= 0 ? n.seat! : n.capital))));
     const table = this.ownerTexture.image.data as Uint16Array;
     let moved = false;
     game.provinces.state.forEach((state, p) => {

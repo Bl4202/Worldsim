@@ -47,6 +47,10 @@ export function NationPanel() {
         <dt>Government</dt><dd>{capitalize(nation.government)}</dd>
         <dt>Capital</dt>
         <dd>{nation.capital >= 0 ? <button type="button" className="link" onClick={() => showCity(nation.capital)}>{game.cities[nation.capital].name}</button> : 'None'}</dd>
+        {(nation.seat ?? -1) >= 0 && <>
+          <dt>Government in</dt>
+          <dd><button type="button" className="link" onClick={() => showCity(nation.seat!)}>{game.cities[nation.seat!].name}</button> (capital occupied)</dd>
+        </>}
       </dl>
       <div className="stats">
         <Stat label="People" value={formatPeople(f.people)} note={place('people')} />

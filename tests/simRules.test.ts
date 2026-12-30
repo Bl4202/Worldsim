@@ -17,6 +17,7 @@ import { frameOf } from '../src/sim/report.ts';
 import type { Clock } from '../src/sim/clock.ts';
 import { civilWar, revive } from '../src/sim/systems/unrest.ts';
 import { die } from '../src/sim/systems/peace.ts';
+import { armies } from '../src/ai/army.ts';
 import { NONE, type Sim } from '../src/sim/world.ts';
 import { game, run, start, terrain, yearLength } from './tinyGame.ts';
 
@@ -95,6 +96,24 @@ describe('battles', () => {
     }
   });
 
+  it('are not joined on the strength of those who are being called off', () => {
+    const { sim, a, b, p, q, army, hours } = faceOff('called off');
+    const [weak] = army(b, q, 1);
+    weak.org = 40;
+    const [losing, fresh] = army(a, p, 2);
+    // Both together could win, but the one who would be left cannot.
+    expect(forecast(sim, [losing, fresh], q, sim.units[q])).toBeGreaterThan(1.9);
+    expect(forecast(sim, [fresh], q, sim.units[q])).toBeLessThan(1.3);
+    execute(sim, { type: 'move', nation: a, units: [losing.id], to: q });
+    hours(1);
+    sim.state.battles[0].odds = 0.3;
+    sim.queue.length = 0;
+    armies(sim, new Supply(sim.map.land));
+    const orders = sim.queue.filter((c) => 'units' in c && c.nation === a);
+    expect(orders.filter((c) => c.type === 'halt').flatMap((c) => c.units)).toEqual([losing.id]);
+    expect(orders.filter((c) => c.type === 'move' && c.to === q && c.units.includes(fresh.id))).toEqual([]);
+  });
+
   it('give the defender no rest while they last', () => {
     const { sim, a, b, p, q, army, hours } = faceOff('rest');
     const [defender] = army(b, q, 1);
@@ -163,7 +182,8 @@ describe('defence', () => {
 });
 
 describe('war', () => {
-  const clock = start();
+  // A large army usually wins, though not in every world.
+  const clock = start('war');
   const { sim } = clock;
   const [a, b] = invade(clock);
   const before = sim.statesOf[b].length;

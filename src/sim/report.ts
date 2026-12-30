@@ -2,7 +2,9 @@ import { DIVISIONS } from '../content/forces.ts';
 import type { NameShape } from '../mapbuild/nameFit.ts';
 import { opinion, reasons } from './systems/diplomacy.ts';
 import { reserves } from './systems/economy.ts';
-import { type Faction, type HistoryEntry, type Nation, type Pact, type Sim, type Treaty, type War } from './world.ts';
+import { endurance } from './systems/war.ts';
+import { type Conference, type Faction, type HistoryEntry, type Nation, type Pact, type PastWar, type Sim, type Treaty, type War } from './world.ts';
+import { moods } from './systems/loyalty.ts';
 
 /** What the map needs many times a second. */
 export interface Frame {
@@ -32,8 +34,9 @@ export interface NationReport extends Omit<Nation, 'training' | 'projects' | 'la
   /** Fighting worth of the army. */
   might: number;
   building: number;
-  /** Part of its victory points that an enemy holds, from 0 to 1. */
+  /** Part of its victory points that an enemy holds, from 0 to 1, and the part at which it gives up. */
   lost: number;
+  holds: number;
 }
 
 export interface Opinion {
@@ -50,6 +53,8 @@ export interface Report {
   owner: Uint16Array<ArrayBuffer>;
   home: Uint16Array<ArrayBuffer>;
   loyalty: Float32Array<ArrayBuffer>;
+  /** Per state: flags into GRIEVANCES. */
+  grievances: Uint16Array<ArrayBuffer>;
   damage: Float32Array<ArrayBuffer>;
   population: Float64Array<ArrayBuffer>;
   civilian: Uint8Array<ArrayBuffer>;
@@ -63,8 +68,11 @@ export interface Report {
   pacts: Pact[];
   treaties: Treaty[];
   tension: number;
-  /** New entries of the history. */
+  /** Peace conferences that are still going on. */
+  conferences: Conference[];
+  /** New entries of the history, and wars that ended since the last report. */
   log: HistoryEntry[];
+  ended: PastWar[];
   /** New places for the names of nations whose land changed. */
   labels: { nation: number; label: NameShape }[];
   /** How a chosen nation and the others see each other. */
@@ -98,8 +106,8 @@ export function frameOf(sim: Sim): Frame {
   return { day: state.day, hour: state.hour, units, battles, controller };
 }
 
-/** `seen` is the number of history entries that were sent before. */
-export function reportOf(sim: Sim, seen: number, watched: number, labels: Report['labels']): Report {
+/** `seen` is the number of history entries that were sent before, and `seenWars` the number of past wars. */
+export function reportOf(sim: Sim, seen: number, watched: number, labels: Report['labels'], seenWars = 0): Report {
   const { state, totals } = sim;
   const byKind = state.nations.map(() => DIVISIONS.map(() => 0));
   for (const d of state.divisions.values()) byKind[d.nation][d.kind]++;
@@ -107,12 +115,13 @@ export function reportOf(sim: Sim, seen: number, watched: number, labels: Report
     ...n, divisions: byKind[n.id], recruits: training.length, building: projects.length,
     serving: totals.serving[n.id] ?? 0, reserves: n.alive ? reserves(sim, state.nations[n.id]) : 0, might: n.alive ? sim.might(n.id) : 0,
     lost: totals.points[n.id] > 0 ? totals.lost[n.id] / totals.points[n.id] : 0,
+    holds: n.alive ? endurance(sim, state.nations[n.id]) : 1,
   }));
   return {
-    nations, owner: state.owner.slice(), home: state.home.slice(), loyalty: state.loyalty.slice(), damage: state.damage.slice(), population: state.population.slice(),
+    nations, owner: state.owner.slice(), home: state.home.slice(), loyalty: state.loyalty.slice(), grievances: moods(sim).why, damage: state.damage.slice(), population: state.population.slice(),
     civilian: state.civilian.slice(), military: state.military.slice(), dockyards: state.dockyards.slice(), infrastructure: state.infrastructure.slice(),
     slots: state.slots.slice(), resources: state.resources.slice(), wars: state.wars, factions: state.factions, pacts: state.pacts, treaties: state.treaties, tension: state.tension,
-    log: state.log.slice(seen), labels, opinions: opinionsOf(sim, watched),
+    conferences: state.conferences, log: state.log.slice(seen), ended: state.pastWars.slice(seenWars), labels, opinions: opinionsOf(sim, watched),
   };
 }
 

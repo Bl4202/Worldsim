@@ -1,4 +1,4 @@
-import { SYMPATHY } from '../../content/ideologies.ts';
+import { IDEOLOGY_INFO, SYMPATHY } from '../../content/ideologies.ts';
 import { type Faction, type Nation, NONE, type PactKind, type Sim, type TreatyKind } from '../world.ts';
 import { traitSum } from './economy.ts';
 
@@ -34,7 +34,7 @@ export function fade(sim: Sim, days: number): void {
   state.pacts = state.pacts.filter((p) => p.until > state.day && sim.nation(p.a).alive && sim.nation(p.b).alive);
   // Nobody honours a treaty with an enemy.
   state.treaties = state.treaties.filter((t) => t.until > state.day && sim.nation(t.from).alive && sim.nation(t.to).alive && !sim.atWar(t.from, t.to));
-  state.tension = Math.max(0, state.tension * (1 - 0.00055 * days) - 0.0015 * days);
+  state.tension = Math.max(0, state.tension * (1 - 0.00052 * days) - 0.0015 * days);
 }
 
 export function agree(sim: Sim, kind: PactKind, a: number, b: number, years: number): boolean {
@@ -115,22 +115,74 @@ function quit(sim: Sim, n: Nation): void {
   }
 }
 
-export function leaveFaction(sim: Sim, nation: number, silent = false): boolean {
+export function leaveFaction(sim: Sim, nation: number, silent = false, why = ''): boolean {
   const n = sim.nation(nation);
   const faction = factionOf(sim, nation);
   if (!faction) return false;
-  if (!silent) sim.record('alliance', 1, `${n.name} leaves the ${faction.name}.`, [nation, faction.leader], sim.capitalState(n));
+  if (!silent) sim.record('alliance', 1, `${n.name} leaves the ${faction.name}${why ? `, ${why}` : ''}.`, [nation, faction.leader], sim.capitalState(n));
   for (const s of subjectsOf(sim, nation)) quit(sim, s);
   quit(sim, n);
   return true;
 }
 
-/** A beaten nation signs. A new treaty of the same kind takes the place of the old one. */
-export function sign(sim: Sim, kind: TreatyKind, from: number, to: number, years: number, share = 0): void {
-  if (from === to) return;
-  sim.state.treaties = sim.state.treaties.filter((t) => t.kind !== kind || t.from !== from);
+/** The chances that a new government takes its nation out of an alliance, by how little it has in common with the leader. */
+const [NO_FRIENDS, LITTLE_IN_COMMON, LIKE_MINDED] = [0.3, 0.1, 0.02];
+
+/**
+ * A new government looks again at its alliance. Those who took power by force, and those with nothing in common with
+ * the alliance's leader, are the likeliest to walk out. When the leader changes, members who cannot stand its new
+ * rulers may go.
+ */
+export function newRulers(sim: Sim, n: Nation, force: boolean): void {
+  const faction = factionOf(sim, n.id);
+  if (!faction || n.overlord !== NONE) return;
+  const camp = IDEOLOGY_INFO[n.ideology].name.toLowerCase();
+  const odds = (a: number, b: number) => {
+    const sympathy = SYMPATHY[a][b];
+    // Voters change governments more often than soldiers do, and mostly keep the old friends.
+    return (sympathy < 0 ? NO_FRIENDS : sympathy < 0.4 ? LITTLE_IN_COMMON : LIKE_MINDED) * (force ? 1 : 0.3);
+  };
+  if (faction.leader === n.id) {
+    faction.ideology = n.ideology;
+    for (const m of [...faction.members]) {
+      const o = sim.nation(m);
+      if (m === n.id || o.overlord !== NONE || SYMPATHY[o.ideology][n.ideology] >= 0) continue;
+      if (sim.rng.chance(0.5 * odds(o.ideology, n.ideology))) leaveFaction(sim, m, false, `now that the ${camp} rule ${n.name}`);
+    }
+    return;
+  }
+  if (sim.rng.chance(odds(n.ideology, sim.nation(faction.leader).ideology))) leaveFaction(sim, n.id, false, `now that the ${camp} ${force ? 'have seized power' : 'have won power'}`);
+}
+
+/** Ends an alliance for everyone in it. */
+export function dissolveFaction(sim: Sim, id: number): boolean {
+  const faction = sim.state.factions.find((f) => f.id === id);
+  if (!faction) return false;
+  for (const m of faction.members) sim.nation(m).faction = -1;
+  sim.state.factions = sim.state.factions.filter((f) => f !== faction);
+  sim.record('alliance', 1, `The ${faction.name} is dissolved.`, [faction.leader, ...faction.members.filter((m) => m !== faction.leader)]);
+  return true;
+}
+
+/** The most of its civilian factories that a beaten nation pays to all winners together. */
+const MOST_PAID = 0.4;
+
+/**
+ * A beaten nation signs. A new treaty takes the place of an old one of the same kind: for reparations, only one to the
+ * same winner, as a nation can pay several. Returns the share that it pays, which may be less than asked.
+ */
+export function sign(sim: Sim, kind: TreatyKind, from: number, to: number, years: number, share = 0): number {
+  if (from === to) return 0;
+  const same = (t: { kind: TreatyKind; from: number; to: number }) => t.kind === kind && t.from === from && (kind !== 'reparations' || t.to === to);
+  sim.state.treaties = sim.state.treaties.filter((t) => !same(t));
+  if (kind === 'reparations') {
+    const owed = sim.state.treaties.reduce((sum, t) => sum + (t.kind === 'reparations' && t.from === from ? t.share : 0), 0);
+    share = Math.round(100 * Math.min(share, MOST_PAID - owed)) / 100;
+    if (share <= 0) return 0;
+  }
   sim.state.treaties.push({ kind, from, to, until: sim.state.day + Math.round(years * sim.state.yearLength), share });
   sim.remember(from, to, -12);
+  return share;
 }
 
 /** Makes one nation the subject of another. */

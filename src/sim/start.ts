@@ -6,6 +6,7 @@ import { NONE } from '../mapbuild/grid.ts';
 import { Rng } from '../shared/rng.ts';
 import { startingSupport } from './systems/politics.ts';
 import { type Nation, Sim, type SimState } from './world.ts';
+import { moods } from './systems/loyalty.ts';
 
 export interface GameOptions {
   seed: string;
@@ -35,12 +36,12 @@ export function newGame(world: GameWorld, economy: Economy, options: GameOptions
     const home = n.states[0] ?? 0;
     const { ideology, support, votes } = startingSupport(rng, n.government);
     return {
-      id, name: n.name, government: n.government, color: n.color, alive: n.states.length > 0, founded: 0, capital: n.capital, ideology, support,
+      id, name: n.name, government: n.government, color: n.color, alive: n.states.length > 0, founded: 0, capital: n.capital, homeCapital: n.capital, seat: -1, ideology, support,
       leader: { ...people.leader(rng, home, day, yearLength), since: day - rng.int(6 * yearLength) },
       election: votes ? day + 60 + rng.int(4 * yearLength) : 0,
       stability: rng.range(0.42, 0.72), warSupport: rng.range(0.15, 0.45), power: rng.range(20, 100), conscription: 1, economy: 0,
       fallen: 0, deaths: 0, stock: [0, 0, 0, 0], lines: [0.7, 0.3, 0, 0], training: [], projects: [],
-      tech: options.year + (n.wealth - 38) * 0.055 + rng.range(-0.6, 0.6), fleet: 0, overlord: NONE, autonomy: 0, faction: -1, beaten: false, exhaustion: 0, menace: 0,
+      tech: options.year + (n.wealth - 38) * 0.055 + rng.range(-0.6, 0.6), fleet: 0, overlord: NONE, autonomy: 0, faction: -1, beaten: false, exhaustion: 0, menace: 0, defeat: 0, slump: 0,
       plot: null, landing: null, rebelOf: NONE,
     };
   });
@@ -56,10 +57,13 @@ export function newGame(world: GameWorld, economy: Economy, options: GameOptions
     population: economy.population.slice(), startPopulation: economy.population.slice(), civilian: economy.civilian.slice(), military: economy.military.slice(),
     dockyards: economy.dockyards.slice(), infrastructure: economy.infrastructure.slice(), slots: economy.slots.slice(), damage: new Float32Array(states.length),
     resources: economy.resources.slice(), divisions: new Map(), battles: [], wars: [], factions: [], pacts: [], treaties: [], memory, size, tension: 4, nextId: 1, log: [],
+    conferences: [], pastWars: [], watchPeace: 'never',
   };
   const sim = new Sim(world, economy, state);
   for (const n of sim.living()) equip(sim, n, new Rng(`${n.name} army`));
   sim.count();
+  // Every region starts with its own mood, but none so low that it rises at once.
+  moods(sim).goal.forEach((mood, s) => (state.loyalty[s] = Math.max(0.45, mood)));
   sim.state.log.length = 0;
   return sim;
 }

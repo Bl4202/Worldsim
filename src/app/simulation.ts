@@ -4,7 +4,7 @@ import { NONE } from '../mapbuild/grid.ts';
 import type { Command } from '../sim/commands.ts';
 import type { Report } from '../sim/report.ts';
 import type { FromSimulation, ToSimulation } from '../workers/simulation.worker.ts';
-import { getApp, setApp } from './store.ts';
+import { getApp, setApp, setPlaying } from './store.ts';
 import { nationFacts } from './worldFacts.ts';
 
 /** Milliseconds between two updates of the panels while time runs. */
@@ -19,6 +19,8 @@ let reported = 0;
 let reportWanted = false;
 /** The time that the simulation has reached, in days. */
 let reached = 0;
+/** Peace conferences that have already stopped the game once. */
+const opened = new Set<number>();
 
 const send = (message: ToSimulation) => worker?.postMessage(message);
 
@@ -47,7 +49,9 @@ export function startSimulation(game: GameWorld, economy: Economy, options: { ye
     if (reportWanted && !getApp().playing) ask(reached, true);
   };
   busy = true;
+  opened.clear();
   send({ type: 'start', game, economy, options: rest, radiusKm });
+  order({ type: 'watchPeace', watch: getApp().watchPeace });
 }
 
 export function stopSimulation(): void {
@@ -58,6 +62,13 @@ export function stopSimulation(): void {
 }
 
 export const order = (command: Command): void => send({ type: 'command', command });
+
+/** Carries out a command at once, even while time stands still, and brings the panels up to date. */
+export function orderNow(command: Command): void {
+  if (!worker) return;
+  busy = true;
+  send({ type: 'command', command, now: true, watched: getApp().selection.nation });
+}
 
 function ask(day: number, report: boolean): void {
   const { calendar, selection } = getApp();
@@ -93,7 +104,7 @@ export function runClock(ms: number): void {
 // ---- the world as it is now --------------------------------------------------------------------------
 
 function apply(report: Report): void {
-  const { game: before, economy, history } = getApp();
+  const { game: before, economy, history, pastWars } = getApp();
   if (!before || !economy) return;
   const game = updateGame(before, report);
   const next: Economy = {
@@ -101,12 +112,20 @@ function apply(report: Report): void {
     infrastructure: report.infrastructure, slots: report.slots, resources: report.resources,
     cityPopulation: economy.cityPopulation.map((p, c) => (p * report.population[game.cities[c].state]) / Math.max(1, economy.population[game.cities[c].state])),
   };
-  const { log, labels: _, opinions, ...live } = report;
+  const { log, labels: _, opinions, ended, ...live } = report;
   // A state on the page may have a new owner.
   const { selection, panel } = getApp();
   const owner = game.states[selection.state]?.nation ?? NONE;
   if (panel === 'state' && owner !== NONE && owner !== selection.nation) setApp({ selection: { ...selection, nation: owner } });
-  setApp({ game, economy: next, facts: nationFacts(game, next), live, opinions, history: log.length > 0 ? [...history, ...log] : history });
+  setApp({ game, economy: next, facts: nationFacts(game, next), live, opinions, history: log.length > 0 ? [...history, ...log] : history, pastWars: ended.length > 0 ? [...pastWars, ...ended] : pastWars });
+  // A peace conference that the player wants to watch stops the game.
+  const fresh = live.conferences.find((c) => c.watched && !opened.has(c.war.id));
+  if (fresh) {
+    opened.add(fresh.war.id);
+    const { playing, peace } = getApp();
+    if (!peace) setApp({ peace: { war: fresh.war.id, resume: playing }, war: null });
+    setPlaying(false);
+  }
 }
 
 /** Copies only what has changed, so that nothing is drawn again without a reason. */
@@ -115,7 +134,7 @@ function updateGame(game: GameWorld, { nations, owner, labels }: Report): GameWo
   const placed = new Map(labels.map((l) => [l.nation, l.label]));
   const renamed = nations.some((n, i) => {
     const old = game.nations[i];
-    return !old || old.name !== n.name || old.government !== n.government || old.capital !== n.capital;
+    return !old || old.name !== n.name || old.government !== n.government || old.capital !== n.capital || (old.seat ?? -1) !== n.seat;
   });
   if (!moved && !renamed && placed.size === 0) return game;
   const states = moved ? game.states.map((s, i) => (s.nation === owner[i] ? s : { ...s, nation: owner[i] })) : game.states;
@@ -128,10 +147,10 @@ function updateGame(game: GameWorld, { nations, owner, labels }: Report): GameWo
       const old = game.nations[i];
       const list = own[i];
       const label = placed.get(i) ?? old?.label ?? states[list[0] ?? 0].label;
-      if (old && old.label === label && old.name === n.name && old.government === n.government && old.capital === n.capital && old.states.length === list.length && old.states.every((s, k) => s === list[k])) return old;
+      if (old && old.label === label && old.name === n.name && old.government === n.government && old.capital === n.capital && (old.seat ?? -1) === n.seat && old.states.length === list.length && old.states.every((s, k) => s === list[k])) return old;
       const areaKm2 = list.reduce((sum, s) => sum + states[s].areaKm2, 0);
       return {
-        name: n.name, government: n.government, color: n.color, capital: n.capital, states: list, areaKm2, label,
+        name: n.name, government: n.government, color: n.color, capital: n.capital, seat: n.seat, states: list, areaKm2, label,
         wealth: old?.wealth ?? list.reduce((sum, s) => sum + states[s].wealth * states[s].areaKm2, 0) / Math.max(1, areaKm2),
       };
     }),

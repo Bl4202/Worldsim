@@ -1,4 +1,4 @@
-import { designFlag, FLAG_HEIGHT, FLAG_WIDTH } from '../content/flags.ts';
+import { flownFlag, FLAG_HEIGHT, FLAG_WIDTH } from '../content/flags.ts';
 import { ARMOURED, INFANTRY, MOTORISED } from '../content/forces.ts';
 import type { GameWorld, NationInfo } from '../mapbuild/gameWorld.ts';
 import { DEG, lonLatToVec } from '../shared/geo.ts';
@@ -77,7 +77,8 @@ export class UnitLayer {
   private readonly vec: Vec[];
   private readonly regions: [Int32Array, Int32Array, Int32Array];
   private nations: NationInfo[];
-  private readonly flags = new Map<NationInfo, HTMLCanvasElement>();
+  private readonly flags = new Map<NationInfo, { lord: NationInfo | undefined; picture: HTMLCanvasElement }>();
+  private overlords: readonly number[] = [];
   private frame: Frame | null = null;
   private atWar: ReadonlySet<number> = new Set();
   private grouped: { frame: Frame | null; closeness: Closeness; peace: boolean; atWar: ReadonlySet<number> } | null = null;
@@ -99,6 +100,11 @@ export class UnitLayer {
 
   setFrame(frame: Frame | null): void {
     this.frame = frame;
+  }
+
+  /** Who every nation is a subject of, which shows on its flag. */
+  setOverlords(overlords: readonly number[]): void {
+    this.overlords = overlords;
   }
 
   setAtWar(nations: ReadonlySet<number>): void {
@@ -191,19 +197,25 @@ export class UnitLayer {
   private flagOf(nation: number): HTMLCanvasElement | null {
     const info = this.nations[nation];
     if (!info) return null;
-    let flag = this.flags.get(info);
-    if (!flag) {
-      if (this.flags.size > 600) this.flags.clear();
-      flag = Object.assign(document.createElement('canvas'), { width: FLAG_W * 3, height: FLAG_H * 3 });
-      const c = flag.getContext('2d')!;
-      c.scale((FLAG_W * 3) / FLAG_WIDTH, (FLAG_H * 3) / FLAG_HEIGHT);
-      for (const shape of designFlag(info.name, info.color, info.government)) {
-        c.fillStyle = shape.fill;
-        c.fill(new Path2D(shape.d));
+    const lord = this.nations[this.overlords[nation]];
+    const kept = this.flags.get(info);
+    if (kept && kept.lord === lord) return kept.picture;
+    if (this.flags.size > 600) this.flags.clear();
+    const picture = Object.assign(document.createElement('canvas'), { width: FLAG_W * 3, height: FLAG_H * 3 });
+    const c = picture.getContext('2d')!;
+    c.scale((FLAG_W * 3) / FLAG_WIDTH, (FLAG_H * 3) / FLAG_HEIGHT);
+    for (const { d, fill, at } of flownFlag(info, lord)) {
+      c.save();
+      if (at) {
+        c.translate(at[0], at[1]);
+        c.scale(at[2], at[2]);
       }
-      this.flags.set(info, flag);
+      c.fillStyle = fill;
+      c.fill(new Path2D(d));
+      c.restore();
     }
-    return flag;
+    this.flags.set(info, { lord, picture });
+    return picture;
   }
 
   /** The colour of a nation, light enough to stand out from its own land. */

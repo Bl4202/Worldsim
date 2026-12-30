@@ -11,6 +11,8 @@ const SPEED = TERRAINS.map((t) => GROUND[t].speed);
 const SHIP_KMH = 4 * SEA_SPEED;
 /** Hours to load an army onto ships, or off them. */
 const PORT_HOURS = 36;
+/** The part of its organisation that a division spends on taking undefended enemy land. */
+const ADVANCE_COST = 0.3;
 
 /** How two neighbouring provinces touch: a position in the lists of links, or -1. */
 export function linkBetween({ map: { first, neighbor } }: Sim, a: number, b: number): number {
@@ -77,6 +79,25 @@ function port({ map: { vec } }: Sim, ports: number[] | undefined, near: number, 
 function zoneBeside({ map }: Sim, province: number): number {
   for (let n = map.first[province]; n < map.first[province + 1]; n++) if (map.kind[n] === LINK.coast) return map.neighbor[n];
   return NONE;
+}
+
+/** Transports whose landing was called off or beaten back make for the nearest harbour of their own. */
+export function comeAshore(sim: Sim): void {
+  const { map, paths, state } = sim;
+  for (const d of state.divisions.values()) {
+    if (d.province < map.land || d.path.length > 0 || d.battle >= 0 || d.retreating) continue;
+    let port: number = NONE;
+    let least = Infinity;
+    for (let p = 0; p < map.land; p++) {
+      if (!map.coastal[p] || paths.water[p] !== paths.water[d.province] || !sim.isFriend(d.nation, state.controller[p])) continue;
+      // Any friend's harbour will do, but its own is better.
+      const km = chord(map.vec, p, d.province) * (state.controller[p] === d.nation ? 1 : 3);
+      if (km < least) [port, least] = [p, km];
+    }
+    const voyage = port === NONE ? null : paths.sail(d.province, zoneBeside(sim, port));
+    if (!voyage) continue;
+    follow(sim, d, [...(voyage[0] === d.province ? voyage.slice(1) : voyage), port]);
+  }
 }
 
 /** Starts out on a way. The first step may be an attack. */
@@ -152,6 +173,8 @@ function arrive(sim: Sim, d: Division): void {
       }
       if (defended(sim, next, d.nation)) return attack(sim, d, next);
       capture(sim, next, d.nation);
+      // A breakthrough runs out of breath: supplies fall behind and men are left to hold what was taken.
+      if (sim.atWar(d.nation, state.owner[map.stateOf[next]])) d.org = Math.max(0, d.org - ADVANCE_COST * DIVISIONS[d.kind].org);
       if (!sim.isFriend(d.nation, state.controller[next])) return halt(sim, d);
     }
   } else if (!passSea(sim, d)) return;

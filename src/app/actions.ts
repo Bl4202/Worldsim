@@ -21,7 +21,7 @@ function flyToSize(lon: number, lat: number, length: number): void {
 export function showNation(nation: number, fly = true): void {
   const info = getApp().game?.nations[nation];
   if (!info) return;
-  setApp({ selection: { nation, state: -1 }, panel: 'nation' });
+  setApp({ selection: { nation, state: -1 }, panel: 'nation', war: null });
   // Its name already lies along the main part of the nation, so it tells where that is and how long.
   if (fly) flyToSize(info.label.lon, info.label.lat, Math.max(info.label.length * 1.2, 0.05));
 }
@@ -29,7 +29,7 @@ export function showNation(nation: number, fly = true): void {
 export function showState(state: number, fly = true): void {
   const info = getApp().game?.states[state];
   if (!info) return;
-  setApp({ selection: { nation: ownerOf(state), state }, panel: 'state' });
+  setApp({ selection: { nation: ownerOf(state), state }, panel: 'state', war: null });
   if (fly) flyToSize(info.label.lon, info.label.lat, Math.sqrt(info.areaKm2) / getApp().world!.radiusKm);
 }
 
@@ -39,6 +39,9 @@ export function showCity(city: number): void {
   showState(info.state, false);
   flyTo(info.lon, info.lat, 1.6);
 }
+
+export const showWarDetail = (war: number): void => void setApp({ war, tab: null });
+export const showAlliance = (alliance: number): void => void setApp({ alliance, panel: 'alliance', war: null });
 
 export function showPlace({ lon, lat, length }: NamedPlace): void {
   flyToSize(lon, lat, length);
@@ -80,3 +83,6 @@ export function clickMap(place: Place, province: number | null, button: 'left' |
 export function clearSelection(): void {
   setApp((s) => ({ selection: NOTHING_SELECTED, panel: s.panel === 'nation' || s.panel === 'state' ? null : s.panel }));
 }
+
+/** Opens the peace conference of a war, to watch the winners take turns. */
+export const showPeace = (war: number): void => void setApp({ peace: { war, resume: false }, war: null });

@@ -98,7 +98,7 @@ describe('peace', () => {
     expect(sim.statesOf[b].length).toBe(before - 1);
   });
 
-  it('lets the side that holds land keep it when neither can reach the other', () => {
+  it('lets the side that holds land keep it when both are worn out', () => {
     const { sim } = start('stuck');
     const [a, b] = pair(sim);
     const war = fight(sim, a, b, { kind: 'conquer', states: sim.statesOf[b].slice() });
@@ -106,6 +106,7 @@ describe('peace', () => {
     for (const s of prize) hold(sim, s, a);
     war.moved = sim.state.day;
     sim.state.day += 2 * yearLength;
+    for (const n of [a, b]) sim.nation(n).exhaustion = 0.4;
     for (let i = 0; i < 80 && sim.state.wars.includes(war); i++) talks(sim);
     expect(sim.state.wars).not.toContain(war);
     expect(sim.state.log.at(-1)!.text).toContain(`victory for ${sim.nation(a).name}`);
@@ -196,6 +197,8 @@ describe('allies overseas', () => {
       if (!friend) continue;
       for (let i = 0; i < 12; i++) sim.addDivision(friend.id, 1, map.states[sim.capitalState(friend)].key, 1, 0.4);
       const war = fight(sim, a, b, { kind: 'conquer', states: sim.statesOf[b].slice() });
+      // Only the friend comes to help: worried neighbours who stepped in would end the war before it sails.
+      war.members = war.members.filter((m) => m.nation === a || m.nation === b || m.nation === friend.id);
       if (!war.members.some((m) => m.nation === friend.id)) war.members.push({ nation: friend.id, attacker: false, beaten: false, score: 0, deaths: 0 } as (typeof war.members)[number]);
       sim.refresh();
       let abroad = 0;

@@ -7,6 +7,8 @@ type Rgb = readonly [r: number, g: number, b: number];
 export interface FlagShape {
   d: string;
   fill: string;
+  /** Where a smaller flag sits inside this one, as left, top and size. */
+  at?: [x: number, y: number, scale: number];
 }
 
 export const FLAG_WIDTH = 30;
@@ -138,8 +140,37 @@ function dye(color: Rgb): Rgb {
   return strong.map((v) => Math.max(0, Math.min(255, v * target))) as unknown as Rgb;
 }
 
-/** A flag that always comes out the same for the same nation. Its main colour is the nation's colour on the map. */
-export function designFlag(name: string, color: Rgb, government: string): FlagShape[] {
+/** Rays from the middle of the flag, each cut off at its edge. */
+function rays(count: number): string {
+  const corner = Math.atan2(10, 15);
+  const corners = [corner, Math.PI - corner, Math.PI + corner, 2 * Math.PI - corner];
+  const edge = (a: number) => {
+    const far = Math.min(15 / Math.abs(Math.cos(a)), 10 / Math.abs(Math.sin(a)));
+    return `${round(15 + far * Math.cos(a))} ${round(10 + far * Math.sin(a))}`;
+  };
+  let d = '';
+  for (let i = 0; i < count; i += 2) {
+    const from = (i * 2 * Math.PI) / count;
+    const to = ((i + 1) * 2 * Math.PI) / count;
+    d += `M15 10L${[from, ...corners.filter((c) => c > from && c < to), to].map(edge).join('L')}z`;
+  }
+  return d;
+}
+
+const border = rect(0, 0, 30, 1.8) + rect(0, 18.2, 30, 1.8) + rect(0, 1.8, 1.8, 16.4) + rect(28.2, 1.8, 1.8, 16.4);
+const wave = `M0 17${'q1.25 -1.6 2.5 0t2.5 0'.repeat(6)}V20H0z`;
+const DARKEST = DARK_INKS[0];
+/** Layouts that have nothing in the top left corner that another flag could hide. */
+const OPEN_CORNER = new Set(['emblem', 'rows', 'columns', 'fimbria', 'frame']);
+
+interface Design {
+  shapes: FlagShape[];
+  /** True if the flag has too much in it to give up a corner. */
+  busy: boolean;
+}
+
+/** A layout with an emblem, and then one more piece to tell it apart from others like it. */
+function compose(name: string, color: Rgb, government: string): Design {
   const rng = new Rng(`flag of ${name}`);
   const family = familyOf(government);
   const main = dye(color);
@@ -151,6 +182,58 @@ export function designFlag(name: string, color: Rgb, government: string): FlagSh
   const partner = farFrom(dark ? LIGHT_INKS : DARK_INKS, [main], 150);
   const accent = farFrom(dark ? DARK_INKS : LIGHT_INKS, [main, parse(partner)], 95);
   const drawEmblem = EMBLEMS[rng.pick(EMBLEMS_OF[family])];
-  const layout = LAYOUTS[rng.pick(LAYOUTS_OF[family])];
-  return layout({ main: hex(main), partner, accent }, (x, y, r, fill) => ({ d: drawEmblem(x, y, r, rng), fill }), rng);
+  const kind = rng.pick(LAYOUTS_OF[family]);
+  const shapes = LAYOUTS[kind]({ main: hex(main), partner, accent }, (x, y, r, fill) => ({ d: drawEmblem(x, y, r, rng), fill }), rng);
+
+  // Pieces along the edge must not be so dark that they vanish into the panels.
+  const edge = accent === DARKEST ? partner : accent;
+  const extra = new Rng(`extras of ${name}`);
+  let busy = !OPEN_CORNER.has(kind);
+  if (kind === 'emblem') {
+    const piece = extra.pick(['rays', 'seal', 'bands', 'hoist']);
+    const under: FlagShape[] = {
+      rays: [{ d: rays(12), fill: accent }, { d: disc(15, 10, 7), fill: hex(main) }],
+      seal: [{ d: disc(15, 10, 8), fill: partner }, { d: disc(15, 10, 7), fill: hex(main) }],
+      bands: [{ d: rect(0, 0, 30, 3.5) + rect(0, 16.5, 30, 3.5), fill: partner }, { d: rect(0, 3.5, 30, 1.2) + rect(0, 15.3, 30, 1.2), fill: accent }],
+      hoist: [{ d: 'M0 0h4L10 10L4 20H0L6 10z', fill: partner }],
+    }[piece]!;
+    shapes.splice(1, 0, ...under);
+    if (piece === 'seal') shapes.push({ d: border, fill: edge });
+    busy = piece !== 'bands';
+  } else {
+    const piece = extra.pick(['border', 'foot', 'wave', 'pole', 'none']);
+    const d = { border, foot: rect(0, 17, 30, 3), wave, pole: rect(0, 0, 2.4, 20), none: '' }[piece]!;
+    if (d) shapes.push({ d, fill: edge });
+  }
+  return { shapes, busy };
+}
+
+/** A flag that always comes out the same for the same nation. Its main colour is the nation's colour on the map. */
+export const designFlag = (name: string, color: Rgb, government: string): FlagShape[] => compose(name, color, government).shapes;
+
+export interface Bearer {
+  name: string;
+  color: Rgb;
+  government: string;
+}
+
+/** A whole flag, made smaller and put on top of another, with a white edge around it. */
+function inset(shapes: FlagShape[], x: number, y: number, width: number): FlagShape[] {
+  const scale = width / FLAG_WIDTH;
+  const height = FLAG_HEIGHT * scale;
+  return [
+    { d: rect(x && x - 0.4, y && y - 0.4, round(width + (x ? 0.8 : 0.4)), round(height + (y ? 0.8 : 0.4))), fill: '#f5f2e8' },
+    ...shapes.map((s): FlagShape => ({ ...s, at: [x, y, scale] })),
+  ];
+}
+
+/**
+ * The flag that a nation flies now. A subject with a simple flag takes its overlord's into the corner.
+ * One with a busy flag flies the overlord's, with its own in the middle.
+ */
+export function flownFlag(nation: Bearer, overlord?: Bearer): FlagShape[] {
+  const own = compose(nation.name, nation.color, nation.government);
+  if (!overlord) return own.shapes;
+  const theirs = designFlag(overlord.name, overlord.color, overlord.government);
+  return own.busy ? [...theirs, ...inset(own.shapes, 8, 5.33, 14)] : [...own.shapes, ...inset(theirs, 0, 0, 14)];
 }

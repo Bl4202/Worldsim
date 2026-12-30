@@ -101,6 +101,11 @@ export class GameMap {
     this.invalidate();
   }
 
+  setOverlords(overlords: readonly number[]): void {
+    this.armies?.setOverlords(overlords);
+    this.invalidate();
+  }
+
   /** Outlines a state and its nation, and brightens the state under the pointer. */
   setHighlight(highlight: Highlight): void {
     const { state, nation, hoveredState } = this.highlight;

@@ -1,7 +1,7 @@
 import { DIVISIONS } from '../content/forces.ts';
 import { LINK } from '../mapbuild/links.ts';
 import { distanceKm } from '../sim/map.ts';
-import { forecast } from '../sim/systems/combat.ts';
+import { forecast, weariness } from '../sim/systems/combat.ts';
 import { seaDanger } from '../sim/systems/movement.ts';
 import type { Supply } from '../sim/systems/supply.ts';
 import { type Division, type Nation, NONE, type Sim } from '../sim/world.ts';
@@ -20,6 +20,10 @@ const ASSEMBLE_DAYS = 28;
 const WATCH_DAYS = 5;
 
 /** The part of all warships that may be hostile before only a few are risked at sea, and before nobody lands on a hostile coast. */
+/** Days without ground gained after which generals take bigger risks. */
+const STALLED_DAYS = 45;
+/** The part of the army that is massed for a push, and how worn out an enemy has to be to invite one. */
+const [SPEARHEAD, INVITING] = [0.4, 0.3];
 const [SAIL_RISK, LAND_RISK] = [0.8, 0.6];
 /** Days between two waves of transports, and the part of the army that never leaves: usually, next to someone dangerous, and when the enemy rules the sea. */
 const WAVE_DAYS = 4;
@@ -83,8 +87,8 @@ function entrench(sim: Sim, n: Nation, own: Division[], threats: number[]): bool
   }
   if (posts.length === 0) return false;
   // One division stays with the government.
-  const capital = sim.capitalProvince(n);
-  if (capital !== NONE && state.controller[capital] === n.id && !posts.some((p) => p.province === capital)) posts.push({ province: capital, weight: 0.5 });
+  const seat = sim.seatProvince(n);
+  if (seat !== NONE && state.controller[seat] === n.id && !posts.some((p) => p.province === seat)) posts.push({ province: seat, weight: 0.5 });
   // The seas are still safe, so land overseas gets its share too.
   distribute(sim, n, own, posts, true);
   return true;
@@ -154,6 +158,8 @@ interface Staff {
   size: number;
   /** The states that this nation went to war for. */
   aims: Set<number>;
+  /** Whether no ground has been gained for a long time. */
+  stalled: boolean;
 }
 
 /** The strength of the enemy next to a place, leaving one place out. */
@@ -181,16 +187,17 @@ function surrounded({ sim, n }: Staff, province: number): number {
 
 function campaign(sim: Sim, supply: Supply, n: Nation, own: Division[], fronts: Post[][], force: Float32Array): void {
   const { map } = sim;
-  const staff: Staff = { sim, supply, n, force, size: own.length, front: new Map(fronts[n.id].map((p) => [p.province, p.foes])), aims: new Set(sim.state.wars.flatMap((w) => w.goals.filter((g) => g.by === n.id).flatMap((g) => g.states))) };
-  const landing = land(sim, n, own, staff.front.size > 0, seaDanger(sim, n.id), force);
+  const stalled = sim.state.wars.some((w) => w.members.some((m) => m.nation === n.id) && sim.state.day - w.moved > STALLED_DAYS);
+  const staff: Staff = { sim, supply, n, force, stalled, size: own.length, front: new Map(fronts[n.id].map((p) => [p.province, p.foes])), aims: new Set(sim.state.wars.flatMap((w) => w.goals.filter((g) => g.by === n.id).flatMap((g) => g.states))) };
+  const landing = land(sim, n, own, staff.front.size > 0, overseasFoes(staff), seaDanger(sim, n.id), force);
   const free = own.filter((d) => d.battle < 0 && !d.retreating && !landing.has(d.id) && d.province < map.land);
-  callOff(staff, own);
-  const used = attacks(staff, free);
+  const stopped = callOff(staff, own);
+  const used = attacks(staff, free, stopped);
   defend(staff, free.filter((d) => !used.has(d.id)), fronts);
 }
 
-/** Attacks that have turned against the attacker are broken off, before they cost more. */
-function callOff({ sim, n }: Staff, own: Division[]): void {
+/** Attacks that have turned against the attacker are broken off, before they cost more. Returns who is called off. */
+function callOff({ sim, n }: Staff, own: Division[]): Set<number> {
   const { state } = sim;
   const stop = own.filter((d) => {
     if (d.battle < 0 || d.retreating) return false;
@@ -211,10 +218,11 @@ function callOff({ sim, n }: Staff, own: Division[]): void {
     if (defenders.length > 0 && forecast(sim, list, q, defenders) < 1.2) stop.push(...list);
   }
   if (stop.length > 0) sim.queue.push({ type: 'halt', nation: n.id, units: stop.map((d) => d.id) });
+  return new Set(stop.map((d) => d.id));
 }
 
 /** Attacks where the forecast is good, and takes empty land that can be held. Returns the divisions given orders. */
-function attacks(staff: Staff, free: Division[]): Set<number> {
+function attacks(staff: Staff, free: Division[], stopped: Set<number>): Set<number> {
   const { sim, n, force, front } = staff;
   const { state, map, queue } = sim;
   const used = new Set<number>();
@@ -233,18 +241,20 @@ function attacks(staff: Staff, free: Division[]): Set<number> {
   const from = new Map<number, number[]>();
   for (const [p, foes] of front) for (const q of foes) from.set(q, [...(from.get(q) ?? []), p]);
 
-  // A daring government accepts a closer fight.
-  const need = 1.9 - 0.3 * Math.min(1.2, ambition(n));
+  // A daring government accepts a closer fight. So does one whose front has not moved for a long time.
+  const eager = (1.7 - 0.3 * Math.min(1.2, ambition(n))) * (staff.stalled ? 0.85 : 1);
+  // Against a worn-out army even a modest advantage is enough to break through, so it is pressed again and again.
+  const needed = (defenders: Division[]) => eager * (1 - 0.3 * Math.min(...defenders.map((d) => weariness(sim.nation(d.nation))), 1));
   const taken = new Set(free.filter((d) => used.has(d.id)).map((d) => d.path[0]));
   const targets = [...from].map(([q, sides]) => {
     const defenders = sim.units[q].filter((u) => !u.retreating && sim.atWar(n.id, u.nation));
-    const already = state.battles.find((b) => b.province === q)?.attackers.map((id) => state.divisions.get(id)!).filter((d) => d && sim.isFriend(n.id, d.nation)) ?? [];
+    const already = state.battles.find((b) => b.province === q)?.attackers.map((id) => state.divisions.get(id)!).filter((d) => d && !stopped.has(d.id) && sim.isFriend(n.id, d.nation)) ?? [];
     const near = sides.flatMap((p) => ready.get(p) ?? []);
     const chance = forecast(sim, [...already, ...near], q, defenders);
     // Cities matter most, then enemies who have pushed forward and can be cut off.
     const score = (staff.aims.has(map.stateOf[q]) ? 3 : 0) + 0.5 * map.points[q] + 4 * surrounded(staff, q) + Math.min(4, chance) - 0.3 * threat(staff, q);
     return { q, defenders, already, near, chance, score };
-  }).filter((t) => t.chance >= need).sort((a, b) => b.score - a.score || a.q - b.q);
+  }).filter((t) => t.chance >= (t.defenders.length > 0 ? needed(t.defenders) : eager)).sort((a, b) => b.score - a.score || a.q - b.q);
 
   for (const { q, defenders, already, near } of targets) {
     const candidates = near.filter((d) => !used.has(d.id)).sort((a, b) => power(b) - power(a) || a.id - b.id);
@@ -276,7 +286,7 @@ function attacks(staff: Staff, free: Division[]): Set<number> {
       team.push(d);
       joining.push(d);
     }
-    if (joining.length === 0 || forecast(sim, team, q, defenders) < need) continue;
+    if (joining.length === 0 || forecast(sim, team, q, defenders) < needed(defenders)) continue;
     // Somebody has to take the ground: those who can be spared, or else whoever leaves the smallest hole.
     let movers = joining.filter(spare).slice(0, 3);
     if (movers.length === 0 && !already.some((d) => !d.support)) {
@@ -296,6 +306,27 @@ interface Station {
   most: number;
   want: number;
   have: number;
+}
+
+/**
+ * Where a war has bogged down, or the enemy is worn out, the generals mass for a push against one point: the place on the
+ * front that faces the weakest part of the enemy line. Returns -1 when there is no reason for a push.
+ */
+function mainEffort({ sim, n, force, front, aims, stalled }: Staff, there: Map<number, number>): number {
+  const { map, state } = sim;
+  const inviting = sim.living().some((o) => sim.atWar(n.id, o.id) && weariness(o) > INVITING);
+  if (!stalled && !inviting) return -1;
+  let best = -1;
+  let least = Infinity;
+  for (const [p, foes] of front) {
+    // Nobody shifts the whole push every time the enemy moves a division.
+    const massed = 0.25 * (there.get(p) ?? 0);
+    for (const q of foes) {
+      const score = force[q] - massed - (aims.has(map.stateOf[q]) ? 1 : 0) - 0.05 * map.points[q] + (weariness(sim.nation(state.controller[q])) > INVITING ? 0 : 1);
+      if (score < least) [best, least] = [p, score];
+    }
+  }
+  return best;
 }
 
 /**
@@ -345,6 +376,7 @@ function defend(staff: Staff, list: Division[], fronts: Post[][]): void {
     } else if (!(to < map.land && stations.has(zone[to]))) stranded.push(d);
   }
 
+  const weakest = mainEffort(staff, there);
   for (const [z, army] of armies) {
     const posts = stations.get(z)!;
     let spare = army.length;
@@ -361,6 +393,8 @@ function defend(staff: Staff, list: Division[], fronts: Post[][]): void {
     };
     // First where the enemy stands, then along the quiet stretches in steps, then the gaps between.
     for (const post of posts) if (post.danger > 0) give(post);
+    const spearhead = index.get(weakest);
+    if (spearhead) while (spare > 0 && spearhead.want < Math.min(spearhead.most, Math.ceil(army.length * SPEARHEAD))) give(spearhead);
     for (const post of posts) if (post.want === 0 && !covered(post.province)) give(post);
     for (const post of posts) if (post.want === 0) give(post);
     // Whoever is left strengthens the places that are pressed hardest.
@@ -469,8 +503,22 @@ function reserves({ sim, supply, n }: Staff, list: Division[], posts: Station[])
   }
 }
 
-/** Plans landings on enemy coasts. Returns the divisions that take part. */
-function land(sim: Sim, n: Nation, own: Division[], hasFront: boolean, danger: number, force: Float32Array): Set<number> {
+/** Those whom a nation went to war against, but does not meet on any front of its own. */
+function overseasFoes({ sim, n, front }: Staff): Set<number> {
+  const { state } = sim;
+  const foes = new Set(state.wars.flatMap((w) => w.goals.filter((g) => g.by === n.id && sim.atWar(n.id, g.target)).map((g) => g.target)));
+  if (foes.size > 0) for (const places of front.values()) for (const q of places) foes.delete(state.controller[q]);
+  return foes;
+}
+
+/** Longest voyage in km to open a second front. */
+const SECOND_FRONT_KM = 4500;
+
+/**
+ * Plans landings on enemy coasts. Returns the divisions that take part. `goals` are those it went to war against and can
+ * only reach by sea: no other front keeps it from sailing for them.
+ */
+function land(sim: Sim, n: Nation, own: Division[], hasFront: boolean, goals: Set<number>, danger: number, force: Float32Array): Set<number> {
   const { state, map, rng, queue } = sim;
   const plan = n.landing;
   if (plan) {
@@ -482,7 +530,10 @@ function land(sim: Sim, n: Nation, own: Division[], hasFront: boolean, danger: n
     }
     if (!plan.sailing) {
       const there = units.filter((d) => d.province === plan.from);
-      if (there.length >= 0.75 * units.length || (old > ASSEMBLE_DAYS && there.length > 1)) {
+      // Someone who was stopped on the way sets out again.
+      const late = units.filter((d) => d.province !== plan.from && d.path.length === 0 && d.battle < 0 && !d.retreating);
+      if (late.length > 0) queue.push({ type: 'move', nation: n.id, units: late.map((d) => d.id), to: plan.from, sea: true });
+      if (there.length >= 0.75 * units.length || (old > ASSEMBLE_DAYS && there.length > 0)) {
         plan.sailing = true;
         plan.units = there.map((d) => d.id);
         queue.push({ type: 'move', nation: n.id, units: plan.units, to: plan.to, sea: true });
@@ -491,7 +542,9 @@ function land(sim: Sim, n: Nation, own: Division[], hasFront: boolean, danger: n
     return new Set(plan.units);
   }
   // Those who can reach the enemy in no other way take more risks.
-  if (danger > (hasFront ? 0.45 : LAND_RISK) || own.length < 4 || !rng.chance(hasFront ? 0.015 : 0.2)) return new Set();
+  // With no border to fight on, even a small army takes ship.
+  const eager = goals.size > 0;
+  if (danger > (hasFront && !eager ? 0.45 : LAND_RISK) || own.length < (hasFront ? 4 : 2) || !rng.chance(!hasFront ? 0.2 : eager ? 0.08 : 0.015)) return new Set();
   const ports: number[] = [];
   for (const s of sim.statesOf[n.id]) for (const p of map.states[s].provinces) if (map.coastal[p] && state.controller[p] === n.id) ports.push(p);
   if (ports.length === 0) return new Set();
@@ -508,18 +561,24 @@ function land(sim: Sim, n: Nation, own: Division[], hasFront: boolean, danger: n
     const ally = owner !== NONE && owner !== holder && !enemies[owner] ? sim.nation(owner) : null;
     const rescue = !ally ? 0 : ally.beaten && sim.capitalProvince(ally) === p ? 6 : 2;
     const port = ports[(p * 7 + state.day) % ports.length];
-    const score = map.points[p] * 0.6 + rescue - 2.5 * force[p] - distanceKm(map.vec, map.radiusKm, p, port) / 700 + rng.range(0, 3);
+    const score = map.points[p] * 0.6 + rescue + (hasFront && goals.has(holder) ? 5 : 0) - 2.5 * force[p] - distanceKm(map.vec, map.radiusKm, p, port) / 700 + rng.range(0, 3);
     if (score > most) [to, from, most] = [p, port, score];
   }
   if (to < 0) return new Set();
   // Sail from the port nearest to the goal.
   for (const p of ports) if (water[p] === water[to] && (water[from] !== water[to] || distanceKm(map.vec, map.radiusKm, p, to) < distanceKm(map.vec, map.radiusKm, from, to))) from = p;
-  if (distanceKm(map.vec, map.radiusKm, from, to) > (hasFront ? 4500 : 7500)) return new Set();
-  const size = Math.max(2, Math.min(hasFront ? 10 : 16, Math.ceil(force[to] * 2.5 + 2), Math.floor(own.length * (hasFront ? 0.25 : 0.6))));
-  const team = own.filter((d) => d.battle < 0 && !d.retreating && d.province < map.land && d.strength > 0.6)
+  // An enemy that can only be reached by sea is worth any voyage.
+  if (hasFront && !goals.has(state.controller[to]) && distanceKm(map.vec, map.radiusKm, from, to) > SECOND_FRONT_KM) return new Set();
+  // Where the sea is the only way, a landing is the whole war, and it goes in strength.
+  const wanted = Math.ceil(force[to] * 2.5 + 2);
+  const size = Math.max(2, hasFront ? Math.min(10, wanted, Math.floor(own.length * (eager ? 0.4 : 0.25))) : Math.min(16, Math.max(wanted, Math.ceil(own.length * 0.4)), Math.floor(own.length * 0.6)));
+  // Only those who can get to the port, over land or by ship.
+  const { zone, ports: harbours } = sim.zonesFor(n.id);
+  const reaches = (d: Division) => zone[d.province] === zone[from] || (harbours[zone[d.province]] ?? []).some((p) => water[p] === water[from]);
+  const team = own.filter((d) => d.battle < 0 && !d.retreating && d.province < map.land && d.strength > 0.6 && reaches(d))
     .sort((a, b) => distanceKm(map.vec, map.radiusKm, a.province, from) - distanceKm(map.vec, map.radiusKm, b.province, from) || a.id - b.id).slice(0, size);
-  if (team.length < 2) return new Set();
+  if (team.length < (hasFront ? 2 : 1)) return new Set();
   n.landing = { from, to, units: team.map((d) => d.id), since: state.day, sailing: false };
-  queue.push({ type: 'move', nation: n.id, units: n.landing.units, to: from });
+  queue.push({ type: 'move', nation: n.id, units: n.landing.units, to: from, sea: true });
   return new Set(n.landing.units);
 }

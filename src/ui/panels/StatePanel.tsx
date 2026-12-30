@@ -1,3 +1,4 @@
+import { GRIEVANCES } from '../../sim/systems/loyalty.ts';
 import { showState } from '../../app/actions.ts';
 import { TERRAIN_COLORS } from '../../app/mapModes.ts';
 import { useApp } from '../../app/store.ts';
@@ -87,6 +88,7 @@ function Loyalty({ state: s }: { state: number }) {
   if (controller) for (const p of provinces) if (controller[p] !== live.owner[s]) held.set(controller[p], (held.get(controller[p]) ?? 0) + 1);
   const occupiers = [...held].sort((a, b) => b[1] - a[1]);
   const home = live.home[s];
+  const grievances = GRIEVANCES.filter((_, i) => live.grievances[s] & (1 << i));
   return (
     <Group title="People">
       {occupiers.map(([n, count]) => (
@@ -94,6 +96,7 @@ function Loyalty({ state: s }: { state: number }) {
       ))}
       {home !== live.owner[s] && home !== NONE && <p className="plot"><Icon name="rebellion" size={14} /><span>Its people feel part of {game.nations[home].states.length > 0 ? <NationLink nation={home} flag={false} /> : game.nations[home].name}</span></p>}
       <Meter label="Loyalty" value={live.loyalty[s]} color="#56c271" title="How content the people are with who rules them. Little of it leads to risings." />
+      {grievances.length > 0 && <p>Unhappy about: {grievances.join(', ')}</p>}
       {live.damage[s] >= 0.01 && <Meter label="War damage" value={live.damage[s]} color="#e0604f" title="Part of the factories and roads that lies in ruins" />}
     </Group>
   );

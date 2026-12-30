@@ -80,11 +80,36 @@ function trade(sim: Sim, free: Float32Array): Float32Array {
 /** How much more arms a nation that expects an attack gets out of its factories. */
 const EXTRA_SHIFTS = 1.8;
 
+/** The part of its stores that a nation sends each day to allies who are at war without it. */
+const AID_PER_DAY = 0.004;
+
+/** Allies who stay out of a war send equipment to those who are in it. */
+function aid(sim: Sim, days: number): void {
+  for (const faction of sim.state.factions) {
+    const inWar = sim.state.wars.filter((w) => !w.goals.some((g) => g.kind === 'civil' || g.kind === 'free'));
+    const fighting = faction.members.filter((id) => inWar.some((w) => w.members.some((m) => m.nation === id && !m.beaten)));
+    if (fighting.length === 0) continue;
+    for (const id of faction.members) {
+      const donor = sim.nation(id);
+      if (donor.beaten || sim.fighting(id)) continue;
+      // Nobody arms both sides.
+      const to = fighting.filter((f) => !sim.atWar(id, f));
+      donor.stock.forEach((stored, k) => {
+        const sent = stored * Math.min(1, AID_PER_DAY * days);
+        if (to.length === 0 || sent <= 0) return;
+        donor.stock[k] -= sent;
+        for (const f of to) sim.nation(f).stock[k] += sent / to.length;
+      });
+    }
+  }
+}
+
 /** Several days of building, making arms, research and training. */
 export function economy(sim: Sim, days: number): void {
   const { state, totals } = sim;
   const free = new Float32Array(state.nations.length);
-  for (const n of sim.living()) free[n.id] = freeFactories(sim, n);
+  // In hard times less gets built, traded and made.
+  for (const n of sim.living()) free[n.id] = freeFactories(sim, n) * (n.slump > 0 ? 0.7 : 1);
   // Reparations: some of the factories of the beaten work for the winners.
   for (const t of state.treaties) {
     if (t.kind !== 'reparations' || !sim.nation(t.from).alive || !sim.nation(t.to).alive || sim.atWar(t.from, t.to)) continue;
@@ -97,7 +122,7 @@ export function economy(sim: Sim, days: number): void {
     build(sim, n, free[n.id] * BUILD_PER_DAY * days * (1 + traitSum(n, 'building')), days);
     // Factories run extra shifts while an attack is expected.
     const shifts = !sim.fighting(n.id) && sim.threats(n.id).length > 0 ? EXTRA_SHIFTS : 1;
-    const output = totals.military[n.id] * MAKE_PER_DAY * days * ECONOMY[n.economy].output * shifts * (1 + traitSum(n, 'output')) * materials[n.id];
+    const output = totals.military[n.id] * MAKE_PER_DAY * days * ECONOMY[n.economy].output * shifts * (1 + traitSum(n, 'output')) * materials[n.id] * (n.slump > 0 ? 0.85 : 1);
     EQUIPMENT.forEach((e, k) => (n.stock[k] += (output * n.lines[k]) / EQUIPMENT_INFO[e].work));
     // Things rust, and old ones are thrown out.
     for (let k = 0; k < n.stock.length; k++) n.stock[k] *= 1 - 0.0004 * days;
@@ -107,6 +132,7 @@ export function economy(sim: Sim, days: number): void {
     // Children grow up and take the place of the fallen.
     n.fallen *= 1 - 0.00012 * days;
   }
+  aid(sim, days);
 }
 
 function build(sim: Sim, nation: Nation, work: number, days: number): void {
@@ -163,10 +189,10 @@ function drill(sim: Sim, nation: Nation, days: number): void {
   nation.training = waiting;
 }
 
-/** Where new divisions gather: the capital, or the largest city that is still free. */
+/** Where new divisions gather: the seat of government, or the largest city that is still free. */
 export function muster(sim: Sim, nation: Nation): number {
-  const capital = sim.capitalProvince(nation);
-  if (capital !== NONE && sim.state.controller[capital] === nation.id) return capital;
+  const seat = sim.seatProvince(nation);
+  if (seat !== NONE && sim.state.controller[seat] === nation.id) return seat;
   let best: number = NONE;
   for (const s of sim.statesOf[nation.id]) {
     const { key } = sim.map.states[s];

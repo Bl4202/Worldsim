@@ -1,7 +1,9 @@
+import { LINK } from '../../mapbuild/links.ts';
 import { DIVISIONS, EQUIPMENT, GROUND } from '../../content/forces.ts';
 import { TERRAINS } from '../../mapbuild/provinces.ts';
-import { NONE, type Sim } from '../world.ts';
+import { type Division, NONE, type Sim } from '../world.ts';
 import { reserves } from './economy.ts';
+import { weariness } from './combat.ts';
 import { bury, seaDanger } from './movement.ts';
 
 const SPEED = TERRAINS.map((t) => GROUND[t].speed);
@@ -43,8 +45,8 @@ export class Supply {
       if (map.coastal[p]) reach[p] = Math.min(reach[p], FROM_PORT + 1800 * danger[holder] + (own ? 0 : 350));
     }
     for (const n of sim.living()) {
-      const capital = sim.capitalProvince(n);
-      if (busy[n.id] && capital !== NONE && sim.isFriend(n.id, state.controller[capital])) reach[capital] = 0;
+      const seat = sim.seatProvince(n);
+      if (busy[n.id] && seat !== NONE && sim.isFriend(n.id, state.controller[seat])) reach[seat] = 0;
     }
     paths.flood(reach, state.controller, sim.friends, state.size, ease, busy);
   }
@@ -53,6 +55,23 @@ export class Supply {
   room(province: number): number {
     return MOST * Math.exp(-this.reach[province] / REACH_KM);
   }
+}
+
+/** For how long an attack is still felt, and how much of a worn-out army's recovery it takes away. */
+const [SHAKEN_DAYS, SHAKEN_SLOW] = [20, 0.75];
+
+/** How fast a lone division rests on enemy soil, next to at home, and what each friend close by adds, up to three of them. */
+const [ABROAD_REST, COMPANY, MOST_COMPANY] = [0.35, 0.15, 3];
+
+/** Divisions of its own side in the same province or right next to it. */
+function company(sim: Sim, d: Division): number {
+  const { map } = sim;
+  const friends = (p: number) => sim.units[p].filter((u) => u !== d && !u.retreating && sim.isFriend(d.nation, u.nation)).length;
+  let count = friends(d.province);
+  for (let k = map.first[d.province]; k < map.first[d.province + 1] && count < MOST_COMPANY; k++) {
+    if (map.kind[k] <= LINK.strait) count += friends(map.neighbor[k]);
+  }
+  return Math.min(MOST_COMPANY, count);
 }
 
 /** A day of rest, digging, hunger and fresh troops for every division. */
@@ -81,9 +100,15 @@ export function upkeep(sim: Sim, supply: Supply): void {
     const resting = d.battle < 0 && (d.retreating || !sim.unitsWithBattle.has(d.province));
     if (resting) {
       const most = kind.org * (0.35 + 0.65 * d.supply);
-      if (d.org < most) d.org = Math.min(most, d.org + kind.org * (d.arrives > 0 ? 0.05 : 0.13));
+      // A worn-out army does not get over one attack before the next comes, so attacks on it add up.
+      const shaken = state.day - d.hit < SHAKEN_DAYS ? 1 - SHAKEN_SLOW * weariness(n) : 1;
+      // On enemy soil there are no barracks and no friendly faces, so it takes longer to get its breath back.
+      // A spearhead with others at its side looks after itself better than one on its own.
+      const abroad = d.province < land && sim.atWar(d.nation, state.owner[map.stateOf[d.province]]) ? ABROAD_REST + COMPANY * company(sim, d) : 1;
+      if (d.org < most) d.org = Math.min(most, d.org + kind.org * (d.arrives > 0 ? 0.05 : 0.13) * shaken * abroad);
       else d.org += (most - d.org) * 0.2;
-      if (d.path.length === 0) d.dug = Math.min(1, d.dug + 0.09);
+      // Worn-out troops dig new trenches slowly between one attack and the next.
+      if (d.path.length === 0) d.dug = Math.min(1, d.dug + 0.09 * (1 - 0.7 * weariness(n)));
     }
     if (d.strength >= 1 || d.supply < 0.3 || d.province >= land) continue;
     // Fresh men and weapons come as far as there are any.

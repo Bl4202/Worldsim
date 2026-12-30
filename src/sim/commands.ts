@@ -1,12 +1,14 @@
 import { DIVISIONS } from '../content/forces.ts';
 import { CONSCRIPTION, ECONOMY, LAW_COST } from '../content/laws.ts';
 import { BUILDING_WORK } from './systems/economy.ts';
-import { agree, foundFaction, joinFaction, leaveFaction } from './systems/diplomacy.ts';
+import { addGoal } from './systems/aims.ts';
+import { agree, dissolveFaction, foundFaction, joinFaction, leaveFaction } from './systems/diplomacy.ts';
 import { coup } from './systems/coup.ts';
 import { halt, sendTo } from './systems/movement.ts';
-import { declareWar } from './systems/war.ts';
+import { callToArms, declareWar } from './systems/war.ts';
+import { stepConference } from './systems/conference.ts';
 import { endWar } from './systems/peace.ts';
-import type { Building, Goal, PactKind, Sim } from './world.ts';
+import type { Building, Goal, PactKind, Sim, WatchPeace } from './world.ts';
 
 /** Everything anyone can ask of the world. Players, the computer and gods all use these. */
 export type Command =
@@ -19,12 +21,19 @@ export type Command =
   | { type: 'law'; nation: number; law: 'conscription' | 'economy'; level: number }
   | { type: 'plot'; nation: number; goal: Goal; days: number }
   | { type: 'declareWar'; nation: number; on: number; goal: Goal }
+  /** Adds to what a war is about. */
+  | { type: 'addGoal'; war: number; goal: Goal }
   | { type: 'makePeace'; war: number; winner: 'attacker' | 'defender' | null }
   | { type: 'pact'; kind: PactKind; a: number; b: number; years: number }
   | { type: 'foundFaction'; nation: number; name: string; partner: number }
   | { type: 'joinFaction'; nation: number; faction: number }
-  | { type: 'leaveFaction'; nation: number }
-  | { type: 'coup'; nation: number; on: number };
+  | { type: 'leaveFaction'; nation: number; why?: string }
+  | { type: 'coup'; nation: number; on: number }
+  | { type: 'dissolveFaction'; faction: number }
+  | { type: 'callToArms'; war: number; nation: number; ally: number }
+  /** Moves the peace conference of a war on by one demand, or to its end. */
+  | { type: 'conference'; war: number; finish: boolean }
+  | { type: 'watchPeace'; watch: WatchPeace };
 
 /** Runs a command if the rules allow it. */
 export function execute(sim: Sim, c: Command): boolean {
@@ -76,6 +85,8 @@ export function execute(sim: Sim, c: Command): boolean {
       return true;
     case 'declareWar':
       return declareWar(sim, c.nation, c.on, c.goal);
+    case 'addGoal':
+      return addGoal(sim, c.war, c.goal);
     case 'makePeace': {
       const war = sim.state.wars.find((w) => w.id === c.war);
       if (war) endWar(sim, war, c.winner, false);
@@ -88,8 +99,17 @@ export function execute(sim: Sim, c: Command): boolean {
     case 'joinFaction':
       return joinFaction(sim, c.nation, c.faction);
     case 'leaveFaction':
-      return leaveFaction(sim, c.nation);
+      return leaveFaction(sim, c.nation, false, c.why);
     case 'coup':
       return coup(sim, c.nation, c.on);
+    case 'dissolveFaction':
+      return dissolveFaction(sim, c.faction);
+    case 'callToArms':
+      return callToArms(sim, c.war, c.nation, c.ally);
+    case 'conference':
+      return stepConference(sim, c.war, c.finish);
+    case 'watchPeace':
+      sim.state.watchPeace = c.watch;
+      return true;
   }
 }

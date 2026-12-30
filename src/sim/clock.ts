@@ -2,11 +2,15 @@ import { armies } from '../ai/army.ts';
 import { diplomats } from '../ai/diplomacy.ts';
 import { ministers } from '../ai/economy.ts';
 import { execute } from './commands.ts';
+import { capitals } from './systems/capitals.ts';
 import { battles } from './systems/combat.ts';
+import { conferences } from './systems/conference.ts';
 import { fade } from './systems/diplomacy.ts';
 import { economy, growth, newYear } from './systems/economy.ts';
-import { arrivals } from './systems/movement.ts';
+import { arrivals, comeAshore } from './systems/movement.ts';
 import { politics } from './systems/politics.ts';
+import { separatePeaces } from './systems/separate.ts';
+import { friends } from './systems/friends.ts';
 import { navalWar, Supply, upkeep } from './systems/supply.ts';
 import { subjects, unrestMonth } from './systems/unrest.ts';
 import { talks, wars } from './systems/war.ts';
@@ -61,8 +65,12 @@ export class Clock {
     if (state.wars.length > 0) {
       sim.count();
       wars(sim);
-      if (day % 10 === 0) talks(sim);
+      if (day % 10 === 0) {
+        talks(sim);
+        separatePeaces(sim);
+      }
     }
+    if (state.conferences.length > 0) conferences(sim);
     if (day % 5 === 0) {
       sim.count();
       economy(sim, 5);
@@ -74,8 +82,11 @@ export class Clock {
       unrestMonth(sim, MONTH);
       subjects(sim, MONTH);
       navalWar(sim);
+      friends(sim);
     }
     if (day % state.yearLength === 0) newYear(sim, this.start);
+    capitals(sim);
+    comeAshore(sim);
     ministers(sim);
     diplomats(sim);
     armies(sim, this.supply);

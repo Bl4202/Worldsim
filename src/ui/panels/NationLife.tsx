@@ -1,3 +1,4 @@
+import { showAlliance } from '../../app/actions.ts';
 import { allianceColor } from '../../app/mapModes.ts';
 import { getApp, setApp, useApp } from '../../app/store.ts';
 import { DIVISIONS, EQUIPMENT, EQUIPMENT_INFO } from '../../content/forces.ts';
@@ -35,10 +36,10 @@ export function Situation({ id }: { id: number }) {
       {n.overlord !== NONE && <p><Icon name="crown" size={14} />Subject of <NationLink nation={n.overlord} /></p>}
       {faction && (
         <p><i className="dot" style={{ background: allianceColor(faction.color) }} />{faction.leader === id ? 'Leads' : 'Member of'} the {faction.name}
-          <button type="button" className="link" onClick={() => setApp({ side: 'wars' })}>{faction.members.length} members</button></p>
+          <button type="button" className="link" onClick={() => showAlliance(faction.id)}>{faction.members.length} members</button></p>
       )}
       {treaties.map((t) => (
-        <p key={`${t.kind}${t.from}`}><Icon name={t.kind === 'reparations' ? 'wealth' : 'army'} size={14} />
+        <p key={`${t.kind} ${t.from} ${t.to}`}><Icon name={t.kind === 'reparations' ? 'wealth' : 'army'} size={14} />
           <span style={{ flex: 1 }}>{t.kind === 'disarmed' ? 'May keep only a small army' : t.from === id ? <>Pays reparations to <NationLink nation={t.to} flag={false} /></> : <>Gets reparations from <NationLink nation={t.from} flag={false} /></>} until {calendar.format(t.until)}</span></p>
       ))}
       {subjects.length > 0 && <p><Icon name="crown" size={14} />Rules over {subjects.length === 1 ? <NationLink nation={subjects[0].id} /> : `${subjects.length} subjects`}</p>}
@@ -109,7 +110,7 @@ export function ArmyGroup({ id }: { id: number }) {
 }
 
 const PLOTS: Record<Goal['kind'], string> = {
-  claim: 'Claims land that belongs to', border: 'Demands a strip of land from', liberate: 'Wants to free the peoples under', humble: 'Wants to humble', conquer: 'Prepares to conquer', puppet: 'Wants to rule over', topple: 'Wants to bring down the government of', free: 'Wants to be free of', civil: 'Wants to rule',
+  claim: 'Claims land that belongs to', border: 'Demands a strip of land from', liberate: 'Wants to free the peoples under', humble: 'Wants to humble', conquer: 'Prepares to conquer', puppet: 'Wants to rule over', topple: 'Wants to bring down the government of', alliance: 'Prepares for war against the alliance of', free: 'Wants to be free of', civil: 'Wants to rule',
 };
 
 export function DiplomacyGroup({ id }: { id: number }) {
