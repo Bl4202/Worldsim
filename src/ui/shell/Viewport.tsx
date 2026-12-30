@@ -89,7 +89,9 @@ export function Viewport({ world }: { world: WorldMap }) {
   }, [world]);
 
   // Another nation or state starts at the top of its page.
-  useEffect(() => drawer.current?.scrollTo(0, 0), [selection, panel]);
+  useEffect(() => {
+    drawer.current?.scrollTo(0, 0);
+  }, [selection, panel]);
 
   return (
     <main className="viewport">
