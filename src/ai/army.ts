@@ -1,7 +1,7 @@
 import { DIVISIONS } from '../content/forces.ts';
 import { LINK } from '../mapbuild/links.ts';
 import { distanceKm } from '../sim/map.ts';
-import { weigh } from '../sim/systems/combat.ts';
+import { forecast } from '../sim/systems/combat.ts';
 import { seaDanger } from '../sim/systems/movement.ts';
 import type { Supply } from '../sim/systems/supply.ts';
 import { type Division, type Nation, NONE, type Sim } from '../sim/world.ts';
@@ -14,7 +14,7 @@ interface Post {
 }
 
 /** Days between new orders in war, and between changes of the garrisons in peace. */
-const [ORDERS_DAYS, GARRISON_DAYS] = [2, 30];
+const [ORDERS_DAYS, GARRISON_DAYS] = [1, 30];
 const ASSEMBLE_DAYS = 28;
 
 /** The generals of every nation give their orders. */
@@ -97,111 +97,309 @@ function distribute(sim: Sim, n: Nation, list: Division[], posts: { province: nu
   }
 }
 
-function campaign(sim: Sim, supply: Supply, n: Nation, own: Division[], fronts: Post[][], force: Float32Array): void {
-  const { state, map, rng } = sim;
-  const mine = fronts[n.id];
-  const posts: { province: number; foes: number[]; weight: number }[] = [];
-  const add = (post: Post, scale: number) => {
-    let foes = post.foes;
-    if (scale < 1) foes = foes.filter((q) => sim.atWar(n.id, state.controller[q]));
-    if (foes.length === 0) return;
-    let weight = 1 + 0.08 * map.points[post.province];
-    let prize = 0;
-    for (const q of foes) {
-      weight += 0.9 * force[q];
-      prize = Math.max(prize, map.points[q]);
-    }
-    // No more divisions than the land can feed.
-    posts.push({ province: post.province, foes, weight: (weight + 0.12 * prize) * scale * Math.min(1, 0.15 + supply.room(post.province) / 4) });
-  };
-  for (const post of mine) add(post, 1);
-  const danger = seaDanger(sim, n.id);
-  for (const o of sim.living()) if (o.id !== n.id && fronts[o.id].length > 0 && sim.isFriend(n.id, o.id)) for (const post of fronts[o.id]) add(post, mine.length > 0 ? 0.25 : 0.7);
+/** How much a division counts in a fight as it is now. */
+const power = (d: Division) => DIVISIONS[d.kind].worth * d.strength * (0.3 + (0.7 * d.org) / DIVISIONS[d.kind].org);
+const rested = (d: Division) => d.org > 0.5 * DIVISIONS[d.kind].org && d.strength > 0.3 && d.supply > 0.25;
+/** Where a division is, or where it is going. */
+const bound = (d: Division) => d.path.at(-1) ?? d.province;
 
-  const landing = land(sim, n, own, mine.length > 0, danger, force);
-  let free = own.filter((d) => d.battle < 0 && !d.retreating && !landing.has(d.id) && d.province < map.land);
-  // Someone always guards the capital while an enemy stands near it.
-  const home = sim.capitalProvince(n);
-  if (home !== NONE && state.controller[home] === n.id && free.length > 0 && !own.some((d) => d.battle >= 0 && d.province === home && d.path.length === 0)) {
-    let danger = 0;
-    for (let k = map.first[home]; k < map.first[home + 1]; k++) if (map.kind[k] <= LINK.strait && sim.atWar(n.id, state.controller[map.neighbor[k]])) danger = 1;
-    if (danger > 0 || own.length < 4) {
-      const guard = free.reduce((a, b) => (distanceKm(map.vec, map.radiusKm, b.province, home) < distanceKm(map.vec, map.radiusKm, a.province, home) ? b : a));
-      if (guard.province !== home && guard.path.at(-1) !== home) sim.queue.push({ type: 'move', nation: n.id, units: [guard.id], to: home });
-      else if (guard.province === home && guard.path.length > 0 && !sim.atWar(n.id, state.controller[guard.path[0]])) sim.queue.push({ type: 'halt', nation: n.id, units: [guard.id] });
-      // A lone army still has to attack at some point.
-      if (own.length > 1 || force[home] < 0.5) free = free.filter((d) => d !== guard);
-    }
-  }
-  if (home !== NONE && state.controller[home] === n.id && own.length > 5) posts.push({ province: home, foes: [], weight: posts.reduce((sum, p) => sum + p.weight, 0) * 0.05 });
-  if (posts.length === 0) return;
-  const used = assault(sim, supply, n, free, posts, danger, force);
-
-  // Attacks that go nowhere are called off.
-  const stuck: number[] = [];
-  for (const d of own) {
-    if (d.battle < 0 || d.path.length === 0 || d.retreating) continue;
-    const battle = state.battles.find((b) => b.id === d.battle);
-    if (battle && battle.odds < 0.22 && sim.now - battle.since > 2 * state.dayHours && rng.chance(0.5)) stuck.push(d.id);
-  }
-  if (stuck.length > 0) sim.queue.push({ type: 'halt', nation: n.id, units: stuck });
-  distribute(sim, n, free.filter((d) => !used.has(d.id)), posts, danger < 0.6);
+/** What the generals of one nation know while they give their orders. */
+interface Staff {
+  sim: Sim;
+  supply: Supply;
+  n: Nation;
+  force: Float32Array;
+  /** Own places on the front with the enemy places next to them. */
+  front: Map<number, number[]>;
 }
 
-/** Attacks where the odds are good, and walks in where nobody is left. */
-function assault(sim: Sim, supply: Supply, n: Nation, free: Division[], posts: Post[], danger: number, force: Float32Array): Set<number> {
-  const { state, map, queue, rng } = sim;
+/** The strength of the enemy next to a place, leaving one place out. */
+function threat({ sim, n, force }: Staff, province: number, without = -1): number {
+  const { map, state } = sim;
+  let sum = 0;
+  for (let k = map.first[province]; k < map.first[province + 1]; k++) {
+    const q = map.neighbor[k];
+    if (q !== without && map.kind[k] <= LINK.strait && sim.atWar(n.id, state.controller[q])) sum += force[q];
+  }
+  return sum;
+}
+
+/** The part of the land around a place that is in friendly hands. */
+function surrounded({ sim, n }: Staff, province: number): number {
+  const { map, state } = sim;
+  let [friends, all] = [0, 0];
+  for (let k = map.first[province]; k < map.first[province + 1]; k++) {
+    if (map.kind[k] > LINK.strait) continue;
+    all++;
+    if (sim.isFriend(n.id, state.controller[map.neighbor[k]])) friends++;
+  }
+  return all === 0 ? 0 : friends / all;
+}
+
+function campaign(sim: Sim, supply: Supply, n: Nation, own: Division[], fronts: Post[][], force: Float32Array): void {
+  const { map } = sim;
+  const staff: Staff = { sim, supply, n, force, front: new Map(fronts[n.id].map((p) => [p.province, p.foes])) };
+  const landing = land(sim, n, own, staff.front.size > 0, seaDanger(sim, n.id), force);
+  const free = own.filter((d) => d.battle < 0 && !d.retreating && !landing.has(d.id) && d.province < map.land);
+  callOff(staff, own);
+  const used = attacks(staff, free);
+  defend(staff, free.filter((d) => !used.has(d.id)), fronts);
+}
+
+/** Attacks that have turned against the attacker are broken off, before they cost more. */
+function callOff({ sim, n }: Staff, own: Division[]): void {
+  const { state } = sim;
+  const stop = own.filter((d) => {
+    if (d.battle < 0 || d.retreating) return false;
+    const battle = state.battles.find((b) => b.id === d.battle);
+    // Those who ran into a stronger enemy on the march stop at once; a planned attack may sway a little.
+    return battle !== undefined && battle.odds < (sim.now - battle.since < state.dayHours ? 0.45 : 0.5);
+  });
+  // Land that was empty when they set out may not be empty any more.
+  const marching = new Map<number, Division[]>();
+  for (const d of own) {
+    if (d.battle >= 0 || d.retreating || d.path.length === 0 || d.province >= sim.map.land || !sim.atWar(n.id, state.controller[d.path[0]])) continue;
+    const list = marching.get(d.path[0]);
+    if (list) list.push(d);
+    else marching.set(d.path[0], [d]);
+  }
+  for (const [q, list] of marching) {
+    const defenders = sim.units[q].filter((u) => !u.retreating && sim.atWar(n.id, u.nation));
+    if (defenders.length > 0 && forecast(sim, list, q, defenders) < 1.2) stop.push(...list);
+  }
+  if (stop.length > 0) sim.queue.push({ type: 'halt', nation: n.id, units: stop.map((d) => d.id) });
+}
+
+/** Attacks where the forecast is good, and takes empty land that can be held. Returns the divisions given orders. */
+function attacks(staff: Staff, free: Division[]): Set<number> {
+  const { sim, n, force, front } = staff;
+  const { state, map, queue } = sim;
   const used = new Set<number>();
-  const at = new Map<number, Division[]>();
+  /** Those ready to go, by the place they stand in, and how many stay behind in every place. */
+  const ready = new Map<number, Division[]>();
+  const left = new Map<number, number>();
   for (const d of free) {
-    if (d.arrives > 0 && d.path.length > 0 && sim.atWar(n.id, state.controller[d.path[0]])) {
+    if (d.path.length > 0 && sim.atWar(n.id, state.controller[d.path[0]])) {
       used.add(d.id);
       continue;
     }
-    const kind = DIVISIONS[d.kind];
-    if (d.org > 0.5 * kind.org && d.strength > 0.3 && d.supply > 0.25) at.set(d.province, [...(at.get(d.province) ?? []), d]);
+    if (d.path.length > 0 || !front.has(d.province)) continue;
+    left.set(d.province, (left.get(d.province) ?? 0) + 1);
+    if (rested(d)) ready.set(d.province, [...(ready.get(d.province) ?? []), d]);
   }
   const from = new Map<number, number[]>();
-  for (const post of posts) if (at.has(post.province)) for (const q of post.foes) from.set(q, [...(from.get(q) ?? []), post.province]);
-  if (from.size === 0) return used;
-  const foes = new Map(posts.map((p) => [p.province, p.foes]));
-  const threatened = (p: number) => foes.get(p)?.some((q) => force[q] > 0.3) ?? false;
-  const boldness = Math.min(1.2, 0.4 + 0.5 * ambition(n)) + (danger > 0.8 ? -0.1 : 0);
+  for (const [p, foes] of front) for (const q of foes) from.set(q, [...(from.get(q) ?? []), p]);
+
+  // A daring government accepts a closer fight.
+  const need = 1.9 - 0.3 * Math.min(1.2, ambition(n));
+  const taken = new Set(free.filter((d) => used.has(d.id)).map((d) => d.path[0]));
   const targets = [...from].map(([q, sides]) => {
     const defenders = sim.units[q].filter((u) => !u.retreating && sim.atWar(n.id, u.nation));
-    const near = sides.flatMap((p) => at.get(p)!);
     const already = state.battles.find((b) => b.province === q)?.attackers.map((id) => state.divisions.get(id)!).filter((d) => d && sim.isFriend(n.id, d.nation)) ?? [];
-    return { q, defenders, near, already, odds: weigh(sim, [...near, ...already], q, defenders), prize: map.points[q] };
-  }).sort((a, b) => Math.min(6, b.odds) + 0.15 * b.prize - Math.min(6, a.odds) - 0.15 * a.prize || a.q - b.q);
-  for (const { q, defenders, near, already } of targets) {
-    if (supply.room(q) < 0.12 && defenders.length === 0 && map.points[q] === 0 && rng.chance(0.7)) continue;
-    const ready = near.filter((d) => !used.has(d.id));
-    if (ready.length === 0) continue;
-    if (defenders.length === 0) {
-      // One division is enough to take an empty place, unless its own place would be lost by that.
-      const d = ready.reduce((a, b) => (DIVISIONS[b.kind].speed * b.org > DIVISIONS[a.kind].speed * a.org ? b : a));
-      if (sim.units[d.province].length < 2 && threatened(d.province) && rng.chance(0.75)) continue;
+    const near = sides.flatMap((p) => ready.get(p) ?? []);
+    const chance = forecast(sim, [...already, ...near], q, defenders);
+    // Cities matter most, then enemies who have pushed forward and can be cut off.
+    const score = 0.5 * map.points[q] + 4 * surrounded(staff, q) + Math.min(4, chance) - 0.3 * threat(staff, q);
+    return { q, defenders, already, near, chance, score };
+  }).filter((t) => t.chance >= need).sort((a, b) => b.score - a.score || a.q - b.q);
+
+  for (const { q, defenders, already, near } of targets) {
+    const candidates = near.filter((d) => !used.has(d.id)).sort((a, b) => power(b) - power(a) || a.id - b.id);
+    if (candidates.length === 0) continue;
+    /** True when a division can leave its place without opening it to the enemy. */
+    const spare = (d: Division) => left.get(d.province)! > 1 || threat(staff, d.province, q) === 0;
+    const send = (d: Division, support: boolean) => {
       used.add(d.id);
-      queue.push({ type: 'move', nation: n.id, units: [d.id], to: q });
+      if (!support) left.set(d.province, left.get(d.province)! - 1);
+      queue.push({ type: 'move', nation: n.id, units: [d.id], to: q, support });
+    };
+
+    if (defenders.length === 0) {
+      if (taken.has(q)) continue;
+      // Empty land is taken by whoever can be spared, unless the enemy would crush them there.
+      const counter = threat(staff, q);
+      const d = candidates.filter(spare).find((c) => counter <= 2.5 * power(c) || map.points[q] > 0 || surrounded(staff, q) >= 0.6);
+      if (d) {
+        taken.add(q);
+        send(d, false);
+      }
       continue;
     }
-    const team: Division[] = [...already];
-    const left = new Map<number, number>();
-    for (const d of ready) left.set(d.province, (left.get(d.province) ?? 0) + 1);
-    const wanted = 1.7 - 0.4 * boldness;
-    for (const d of ready.sort((a, b) => DIVISIONS[b.kind].worth * b.org * b.strength - DIVISIONS[a.kind].worth * a.org * a.strength || a.id - b.id)) {
-      if (weigh(sim, team, q, defenders) > wanted * 1.5) break;
-      // Somebody has to keep the line.
-      if (left.get(d.province)! < 2 && sim.units[d.province].length < 2 && rng.chance(0.6)) continue;
-      left.set(d.province, left.get(d.province)! - 1);
+
+    const team = [...already];
+    const joining: Division[] = [];
+    for (const d of candidates) {
+      if (forecast(sim, team, q, defenders) >= 3.5) break;
       team.push(d);
+      joining.push(d);
     }
-    if (team.length === already.length || weigh(sim, team, q, defenders) < wanted) continue;
-    const units = team.filter((d) => !already.includes(d)).map((d) => d.id);
-    units.forEach((id) => used.add(id));
-    queue.push({ type: 'move', nation: n.id, units, to: q });
+    if (joining.length === 0 || forecast(sim, team, q, defenders) < need) continue;
+    // Somebody has to take the ground: those who can be spared, or else whoever leaves the smallest hole.
+    let movers = joining.filter(spare).slice(0, 3);
+    if (movers.length === 0 && !already.some((d) => !d.support)) {
+      movers = [joining.reduce((a, b) => (threat(staff, b.province, q) < threat(staff, a.province, q) ? b : a))];
+      if (threat(staff, movers[0].province, q) > force[movers[0].province]) movers = [];
+    }
+    for (const d of joining) send(d, !movers.includes(d));
   }
   return used;
+}
+
+/** A place to hold, on the front or one step behind it. */
+interface Station {
+  province: number;
+  danger: number;
+  value: number;
+  most: number;
+  want: number;
+  have: number;
+}
+
+/**
+ * Lines up the rest along the front, keeping everyone who already stands in a good place. Land that is cut off from the
+ * rest gets its own line, and only those with nothing to hold where they are take ship.
+ */
+function defend(staff: Staff, list: Division[], fronts: Post[][]): void {
+  const { sim, supply, n, force, front } = staff;
+  const { map, queue } = sim;
+  if (list.length === 0) return;
+  const { zone, ports } = sim.zonesFor(n.id);
+  /** How many already stand in a place or are on their way there. */
+  const there = new Map<number, number>();
+  for (const d of list) there.set(bound(d), (there.get(bound(d)) ?? 0) + 1);
+  const stations = new Map<number, Station[]>();
+  const known = new Set<number>();
+  const add = (province: number, danger: number, value: number, most: number) => {
+    if (known.has(province) || zone[province] === 0) return;
+    known.add(province);
+    const station = { province, danger, value: value + (there.has(province) ? 0.5 : 0), most: Math.max(1, most), want: 0, have: 0 };
+    const list = stations.get(zone[province]);
+    if (list) list.push(station);
+    else stations.set(zone[province], [station]);
+  };
+  const addFront = (province: number, foes: number[], scale: number) => {
+    const danger = foes.reduce((sum, q) => sum + force[q], 0);
+    const capital = province === sim.capitalProvince(n) ? 6 : 0;
+    // A quiet stretch needs a watch, not a crowd.
+    add(province, danger, scale * (3 * danger + 0.4 * map.points[province] + capital), danger > 0 ? Math.floor(supply.room(province)) : 1);
+  };
+  for (const [p, foes] of front) addFront(p, foes, 1);
+  for (const o of sim.living()) {
+    if (o.id !== n.id && sim.isFriend(n.id, o.id)) for (const post of fronts[o.id]) addFront(post.province, post.foes, front.size > 0 ? 0.2 : 0.8);
+  }
+  if (known.size === 0) return;
+
+  // Those who stand in land without a front of its own.
+  const stranded: Division[] = [];
+  const armies = new Map<number, Division[]>();
+  for (const d of list) {
+    const to = bound(d);
+    const here = d.province < map.land ? zone[d.province] : 0;
+    if (stations.has(here)) {
+      if (armies.has(here)) armies.get(here)!.push(d);
+      else armies.set(here, [d]);
+    } else if (!(to < map.land && stations.has(zone[to]))) stranded.push(d);
+  }
+
+  for (const [z, army] of armies) {
+    const posts = stations.get(z)!;
+    let spare = army.length;
+    const give = (post: Station) => {
+      if (spare === 0 || post.want >= post.most) return;
+      post.want++;
+      spare--;
+    };
+    posts.sort((a, b) => b.value - a.value || a.province - b.province);
+    const index = new Map(posts.map((p) => [p.province, p]));
+    const covered = (p: number) => {
+      for (let k = map.first[p]; k < map.first[p + 1]; k++) if (index.get(map.neighbor[k])?.want) return true;
+      return false;
+    };
+    // First where the enemy stands, then along the quiet stretches in steps, then the gaps between.
+    for (const post of posts) if (post.danger > 0) give(post);
+    for (const post of posts) if (post.want === 0 && !covered(post.province)) give(post);
+    for (const post of posts) if (post.want === 0) give(post);
+    // Whoever is left strengthens the places that are pressed hardest.
+    while (spare > 0) {
+      let best: Station | null = null;
+      let most = 0;
+      for (const post of posts) {
+        // Those already there are not sent away for a small gain.
+        const stay = post.want < (there.get(post.province) ?? 0) ? 1.6 : 1;
+        const score = post.want < post.most ? (stay * (post.value + 0.2)) / (post.want + 1) : 0;
+        if (score > most) [best, most] = [post, score];
+      }
+      if (!best) break;
+      give(best);
+    }
+
+    const idle: Division[] = [];
+    for (const d of army.sort((a, b) => power(b) - power(a) || a.id - b.id)) {
+      const post = index.get(bound(d));
+      if (post && post.have < post.want) post.have++;
+      else idle.push(d);
+    }
+    const taken = new Set<number>();
+    for (const post of posts) {
+      while (post.have < post.want) {
+        let best: Division | null = null;
+        let near = Infinity;
+        for (const d of idle) {
+          const km = taken.has(d.id) ? Infinity : distanceKm(map.vec, map.radiusKm, d.province, post.province);
+          if (km < near) [best, near] = [d, km];
+        }
+        if (!best) break;
+        taken.add(best.id);
+        post.have++;
+        if (bound(best) !== post.province) queue.push({ type: 'move', nation: n.id, units: [best.id], to: post.province });
+      }
+    }
+    reserves(staff, idle.filter((d) => !taken.has(d.id)), posts);
+  }
+
+  // Ships carry the rest to where they are most needed, if the sea is safe enough and there is a way.
+  if (stranded.length === 0 || seaDanger(sim, n.id) >= 0.6) return;
+  const goals = [...stations.values()].flat().sort((a, b) => b.value - a.value || a.province - b.province);
+  const coast = goals.filter((g) => ports[zone[g.province]] !== undefined);
+  if (coast.length === 0) return;
+  stranded.forEach((d, i) => {
+    if (d.path.length === 0 && ports[zone[d.province]] !== undefined && (sim.state.day + d.id) % 30 === 0) queue.push({ type: 'move', nation: n.id, units: [d.id], to: coast[i % Math.min(coast.length, 6)].province, sea: true });
+  });
+}
+
+/**
+ * Those whom the line does not need wait close behind it. Who is near already stays put; the rest march up to the places
+ * behind the hardest pressed stretches.
+ */
+function reserves({ sim, supply, n }: Staff, list: Division[], posts: Station[]): void {
+  if (list.length === 0) return;
+  const { map, state, queue } = sim;
+  const near = new Set(posts.map((p) => p.province));
+  /** Friendly places one step behind the front, those behind the most danger first. */
+  const behind: number[] = [];
+  let edge = [...posts].sort((a, b) => b.danger - a.danger || a.province - b.province).map((p) => p.province);
+  for (let step = 0; step < 2; step++) {
+    const next: number[] = [];
+    for (const p of edge) {
+      for (let k = map.first[p]; k < map.first[p + 1]; k++) {
+        const q = map.neighbor[k];
+        if (map.kind[k] > LINK.strait || near.has(q) || !sim.isFriend(n.id, state.controller[q])) continue;
+        near.add(q);
+        next.push(q);
+        if (step === 0) behind.push(q);
+      }
+    }
+    edge = next;
+  }
+  if (behind.length === 0) return;
+  let at = 0;
+  let filled = 0;
+  for (const d of list) {
+    if (near.has(bound(d))) continue;
+    if (filled >= Math.max(1, Math.floor(supply.room(behind[at % behind.length])))) [at, filled] = [at + 1, 0];
+    filled++;
+    queue.push({ type: 'move', nation: n.id, units: [d.id], to: behind[at % behind.length] });
+  }
 }
 
 /** Plans landings on enemy coasts. Returns the divisions that take part. */

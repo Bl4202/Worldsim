@@ -220,6 +220,8 @@ input[type="text"], input[type="number"] {
 .overlays .name { color: var(--bright); }
 .overlays .off .name, .overlays .off .eye { color: #7a7f89; }
 .overlays .off .percent { opacity: 0.5; }
+.overlays .note { grid-column: 2 / -1; margin: 0 0 2px; font-size: 11px; line-height: 1.35; color: #a3a8b3; }
+.overlays .note label { display: flex; align-items: center; gap: 5px; margin-top: 3px; }
 .eye { display: grid; place-items: center; width: 26px; height: 22px; padding: 0; border: 0; border-radius: 3px; background: none; color: var(--bright); }
 .eye:hover { background: var(--control-hover); }
 .percent { display: flex; align-items: center; gap: 2px; font-size: 11px; color: var(--dim); }

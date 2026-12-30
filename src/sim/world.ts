@@ -117,6 +117,8 @@ export interface Division {
   /** Id of the battle it is in, or -1. */
   battle: number;
   retreating: boolean;
+  /** True when it joins an attack but will not move in. */
+  support: boolean;
 }
 
 export interface Battle {
@@ -431,7 +433,7 @@ export class Sim {
   addDivision(nation: number, kind: number, province: number, strength = 1, skill = 0.2): Division {
     const d: Division = {
       id: this.state.nextId++, nation, kind, province, path: [], left: 0, arrives: 0,
-      org: DIVISIONS[kind].org * 0.6, strength, dug: 0, skill, supply: 1, battle: -1, retreating: false,
+      org: DIVISIONS[kind].org * 0.6, strength, dug: 0, skill, supply: 1, battle: -1, retreating: false, support: false,
     };
     this.state.divisions.set(d.id, d);
     this.units[province].push(d);

@@ -1,6 +1,6 @@
 import { useEffect, useRef } from 'react';
 import { clickMap, clearSelection, stateAt } from '../../app/actions.ts';
-import { getApp, lightDay, type Live, mapStyle, repaints, setApp, setProjection, useApp } from '../../app/store.ts';
+import { getApp, lightDay, type Live, mapStyle, nightHeld, repaints, setApp, setProjection, useApp } from '../../app/store.ts';
 import type { WorldMap } from '../../mapbuild/buildTerrain.ts';
 import { GameMap } from '../../render/gameMap.ts';
 import { Icon } from '../icons.tsx';
@@ -58,7 +58,7 @@ export function Viewport({ world }: { world: WorldMap }) {
     showWars(live);
     const stop = useApp.subscribe((s, before) => {
       if (s.game !== before.game && s.game) map.setWorld(s.game);
-      if (s.mode !== before.mode || s.overlays !== before.overlays || s.guides !== before.guides || repaints(s, before)) map.setStyle(mapStyle(s));
+      if (s.mode !== before.mode || s.overlays !== before.overlays || s.guides !== before.guides || nightHeld(s) !== nightHeld(before) || repaints(s, before)) map.setStyle(mapStyle(s));
       if (s.frame !== before.frame) map.setFrame(s.frame);
       if (s.live !== before.live) showWars(s.live);
       if (s.day !== before.day || s.light !== before.light) follow();

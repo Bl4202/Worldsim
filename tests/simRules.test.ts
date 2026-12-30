@@ -9,6 +9,9 @@ import { groupUnits } from '../src/render/unitLayer.ts';
 import { lonLatToVec } from '../src/shared/geo.ts';
 import { Rng } from '../src/shared/rng.ts';
 import { execute } from '../src/sim/commands.ts';
+import { battles, forecast } from '../src/sim/systems/combat.ts';
+import { arrivals } from '../src/sim/systems/movement.ts';
+import { Supply, upkeep } from '../src/sim/systems/supply.ts';
 import { frameOf } from '../src/sim/report.ts';
 import type { Clock } from '../src/sim/clock.ts';
 import { civilWar, revive } from '../src/sim/systems/unrest.ts';
@@ -31,6 +34,79 @@ function invade(clock: Clock): [number, number] {
   sim.queue.push({ type: 'declareWar', nation: a, on: b, goal: { kind: 'conquer', by: a, target: b, states: sim.statesOf[b].slice() } });
   return [a, b];
 }
+
+/**
+ * A war with every army sent home, and two places that face each other across the border: one of the attacker on one side,
+ * one of the defender on the other. Nothing moves unless the test moves it, because no whole day passes.
+ */
+function faceOff(seed: string) {
+  const clock = start(seed);
+  const { sim } = clock;
+  const [a, b] = invade(clock);
+  clock.hour();
+  for (const d of [...sim.state.divisions.values()]) sim.removeDivision(d);
+  const { map } = sim;
+  for (let p = 0; p < map.land; p++) {
+    if (sim.state.controller[p] !== a) continue;
+    for (let k = map.first[p]; k < map.first[p + 1]; k++) {
+      const q = map.neighbor[k];
+      if (map.kind[k] !== LINK.land || sim.state.controller[q] !== b) continue;
+      const army = (nation: number, province: number, count: number) => Array.from({ length: count }, () => {
+        const d = sim.addDivision(nation, 1, province, 1, 0.4);
+        d.org = 58;
+        return d;
+      });
+      const hours = (most: number, until: () => boolean = () => false) => {
+        for (let h = 0; h < most && !until(); h++) {
+          arrivals(sim);
+          battles(sim);
+          sim.state.hour++;
+        }
+      };
+      return { sim, a, b, p, q, army, hours };
+    }
+  }
+  throw new Error('no border by land');
+}
+
+describe('battles', () => {
+  it('are forecast to fail one against one, and to succeed with several', () => {
+    const { sim, a, b, p, q, army } = faceOff('forecast');
+    const defenders = army(b, q, 1);
+    const attackers = army(a, p, 4);
+    expect(forecast(sim, attackers.slice(0, 1), q, defenders)).toBeLessThan(1);
+    expect(forecast(sim, attackers, q, defenders)).toBeGreaterThan(1.6);
+    expect(forecast(sim, attackers, q, [])).toBe(Infinity);
+  });
+
+  it('come out as forecast, and only those sent forward take the ground', () => {
+    const { sim, a, b, p, q, army, hours } = faceOff('support');
+    army(b, q, 1);
+    const [first, ...rest] = army(a, p, 4);
+    execute(sim, { type: 'move', nation: a, units: [first.id], to: q });
+    execute(sim, { type: 'move', nation: a, units: rest.map((d) => d.id), to: q, support: true });
+    hours(2000, () => sim.state.controller[q] === a);
+    expect(sim.state.controller[q]).toBe(a);
+    expect(first.province).toBe(q);
+    for (const d of rest) {
+      expect(d.province).toBe(p);
+      expect(d.path).toEqual([]);
+    }
+  });
+
+  it('give the defender no rest while they last', () => {
+    const { sim, a, b, p, q, army, hours } = faceOff('rest');
+    const [defender] = army(b, q, 1);
+    execute(sim, { type: 'move', nation: a, units: army(a, p, 3).map((d) => d.id), to: q });
+    hours(30);
+    const worn = defender.org;
+    expect(worn).toBeLessThan(58);
+    const supply = new Supply(sim.map.land);
+    supply.measure(sim, true);
+    upkeep(sim, supply);
+    expect(defender.org).toBeLessThanOrEqual(worn);
+  });
+});
 
 describe('war', () => {
   const clock = start();

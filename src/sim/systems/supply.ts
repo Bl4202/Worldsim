@@ -77,7 +77,8 @@ export function upkeep(sim: Sim, supply: Supply): void {
         continue;
       }
     }
-    const resting = d.battle < 0;
+    // Whoever is attacked has no more rest than whoever attacks.
+    const resting = d.battle < 0 && (d.retreating || !sim.unitsWithBattle.has(d.province));
     if (resting) {
       const most = kind.org * (0.35 + 0.65 * d.supply);
       if (d.org < most) d.org = Math.min(most, d.org + kind.org * (d.arrives > 0 ? 0.05 : 0.13));

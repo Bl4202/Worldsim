@@ -160,6 +160,7 @@ export class MapRenderer {
         uOwners: u(this.ownerTexture),
         uAreaColors: u(this.areaTexture),
         uStripes: u(this.stripeTexture),
+        uStripeShare: u(0.5),
         uBorderKm: u(this.borderField?.texture ?? height),
         uBorders: u(new THREE.Vector4()),
         uGlow: u(0),

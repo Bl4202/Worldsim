@@ -168,6 +168,8 @@ const groups: Record<string, { file: string; checks: Check[] }> = {
     file: full,
     checks: [
       ['overlays and guidelines switch', async ({ page, changes, press }) => {
+        // Day and night show only at the slow speeds.
+        await page.getByLabel('Speed').selectOption('1');
         await press('Layers');
         const switches = ['Hide Borders', 'Hide Names', 'Hide Rivers', 'Hide Relief shading', 'Show Plate boundaries', 'Hide Day and night', 'Equator', 'Tropics', 'Polar circles', 'Latitude and longitude grid'];
         for (const name of switches) await changes(name, () => press(name));
@@ -331,6 +333,15 @@ const groups: Record<string, { file: string; checks: Check[] }> = {
         await page.locator('.chip.mood').click();
         assert.equal(await text('aside.right h2'), 'Wars');
         assert.match(await text('aside.right'), /World tension\d+%.*Wars.*Alliances/);
+      }],
+      ['day and night stay off at fast speeds, unless asked for', async ({ page, press, changes }) => {
+        await press('Layers');
+        const speed = page.getByLabel('Speed');
+        await speed.selectOption('1');
+        await page.waitForTimeout(250);
+        await changes('A day a second', () => speed.selectOption('24').then(() => {}));
+        await changes('Asking for it anyway', () => page.getByRole('checkbox', { name: /Show it anyway/ }).check());
+        await changes('Leaving it off again', () => page.getByRole('checkbox', { name: /Show it anyway/ }).uncheck());
       }],
       ['armies are drawn and can be hidden', async ({ page, press }) => {
         const inked = () => page.evaluate(() => {

@@ -28,7 +28,8 @@ uniform sampler2D uAtlasRamp, uNaturalRamp;
 uniform uint uLand, uWater;    // number of land provinces, and of land and sea together
 uniform usampler2D uOwners;    // state and nation of every land province
 uniform sampler2D uAreaColors; // colour of every province in this map mode; alpha is its strength
-uniform sampler2D uStripes;    // colour of a foreign army that holds a province; alpha 0 where none does
+uniform sampler2D uStripes;    // colour of the stripes on a province that a foreign army holds; alpha 0 where none does
+uniform float uStripeShare;    // part of the ground that the stripes cover
 uniform sampler2D uBorderKm;   // distance to the nearest national border
 uniform vec4 uBorders;         // strength of national, state, province and sea zone borders
 uniform float uGlow;           // strength of the band along national borders
@@ -168,7 +169,7 @@ vec2 smoothSlope(vec2 st) {
 float stripes(vec2 cells, mat2 cellsPerPx) {
   float cellPx = PI * uRadiusKm / uGrid.y / uKmPerPx;
   float period = exp2(floor(log2(14.0 / cellPx) + 0.5));
-  float inside = (0.25 - abs(fract((cells.x + cells.y) / period) - 0.5)) * period;
+  float inside = (0.5 * uStripeShare - abs(fract((cells.x + cells.y) / period) - 0.5)) * period;
   return clamp(inside / max(1e-6, length(vec2(1.0) * cellsPerPx)) + 0.5, 0.0, 1.0);
 }
 

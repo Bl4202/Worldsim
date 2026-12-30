@@ -44,32 +44,9 @@ function vigor(sim: Sim, d: Division): number {
   return d.strength * (0.35 + 0.65 * d.supply) * sim.quality(d.nation) * skill;
 }
 
-/** One hour of every battle. */
-export function battles(sim: Sim): void {
-  const { state } = sim;
-  if (state.battles.length === 0) return;
-  for (const battle of [...state.battles]) fight(sim, battle);
-  state.battles = state.battles.filter((b) => {
-    if (b.attackers.length > 0) return true;
-    sim.unitsWithBattle.delete(b.province);
-    return false;
-  });
-}
-
-function fight(sim: Sim, battle: Battle): void {
-  const { state, map, rng } = sim;
-  const { province } = battle;
-  const attackers: Division[] = [];
-  for (const id of battle.attackers) {
-    const d = state.divisions.get(id);
-    if (d && d.battle === battle.id && d.path[0] === province) attackers.push(d);
-  }
-  const defenders = sim.units[province].filter((u) => !u.retreating && attackers.some((a) => sim.atWar(a.nation, u.nation)));
-  if (defenders.length === 0 || attackers.length === 0) return finish(sim, battle, attackers, defenders);
-  battle.defenders = defenders.map((d) => d.id);
-  // Whoever has to defend its own place cannot attack at the same time.
-  for (const d of defenders) if (d.battle >= 0 && d.battle !== battle.id) halt(sim, d);
-
+/** Who stands in the two lines of a battle, and how hard each of them fights. The rest wait behind. */
+function lines(sim: Sim, attackers: Division[], province: number, defenders: Division[]) {
+  const { map } = sim;
   const ground = TERRAIN[map.terrain[province]];
   const directions = new Set(attackers.map((a) => a.province)).size;
   const room = ground.width * (1 + 0.5 * (directions - 1));
@@ -83,6 +60,65 @@ function fight(sim: Sim, battle: Battle): void {
     return vigor(sim, d) * ground.attack * (CROSSING[(link < 0 ? LINK.land : map.kind[link]) as 0] ?? 1);
   });
   const hold = theirs.map((d) => vigor(sim, d) * (1 + 0.35 * d.dug));
+  return { ours, theirs, push, hold };
+}
+
+/** What a side can expect to lose in an hour. Every division that fires picks one target. */
+function expected(from: Division[], power: number[], to: Division[], shield: number[], ward: 'defense' | 'breakthrough'): number {
+  let [hardness, guard] = [0, 0];
+  to.forEach((d, t) => {
+    hardness += DIVISIONS[d.kind].hardness / to.length;
+    guard += ((DIVISIONS[d.kind][ward] / 10) * shield[t]) / to.length;
+  });
+  let fire = 0;
+  from.forEach((d, i) => (fire += ((DIVISIONS[d.kind].soft * (1 - hardness) + DIVISIONS[d.kind].hard * hardness) / 10) * power[i]));
+  const hit = Math.min(from.length, to.length);
+  const each = fire / hit;
+  const warded = Math.min(each, guard);
+  return hit * (warded * HIT_WARDED + (each - warded) * HIT_OPEN);
+}
+
+/**
+ * How an attack would go: the time the attackers can keep it up, over the time the defenders can hold. Above 1 the
+ * attackers should win. It follows the same sums as the fighting itself.
+ */
+export function forecast(sim: Sim, attackers: Division[], province: number, defenders: Division[]): number {
+  if (defenders.length === 0) return Infinity;
+  if (attackers.length === 0) return 0;
+  const { ours, theirs, push, hold } = lines(sim, attackers, province, defenders);
+  const stamina = (list: Division[]) => list.reduce((sum, d) => sum + Math.max(0, d.org - BREAKING * DIVISIONS[d.kind].org), 0);
+  const defendersLast = stamina(defenders) / Math.max(1e-9, expected(ours, push, theirs, hold, 'defense'));
+  const attackersLast = stamina(attackers) / Math.max(1e-9, expected(theirs, hold, ours, push, 'breakthrough'));
+  return attackersLast / Math.max(1e-9, defendersLast);
+}
+
+/** One hour of every battle. */
+export function battles(sim: Sim): void {
+  const { state } = sim;
+  if (state.battles.length === 0) return;
+  for (const battle of [...state.battles]) fight(sim, battle);
+  state.battles = state.battles.filter((b) => {
+    if (b.attackers.length > 0) return true;
+    sim.unitsWithBattle.delete(b.province);
+    return false;
+  });
+}
+
+function fight(sim: Sim, battle: Battle): void {
+  const { state, rng } = sim;
+  const { province } = battle;
+  const attackers: Division[] = [];
+  for (const id of battle.attackers) {
+    const d = state.divisions.get(id);
+    if (d && d.battle === battle.id && d.path[0] === province) attackers.push(d);
+  }
+  const defenders = sim.units[province].filter((u) => !u.retreating && attackers.some((a) => sim.atWar(a.nation, u.nation)));
+  if (defenders.length === 0 || attackers.length === 0) return finish(sim, battle, attackers, defenders);
+  battle.defenders = defenders.map((d) => d.id);
+  // Whoever has to defend its own place cannot attack at the same time.
+  for (const d of defenders) if (d.battle >= 0 && d.battle !== battle.id) halt(sim, d);
+
+  const { ours, theirs, push, hold } = lines(sim, attackers, province, defenders);
 
   const strike = (from: Division[], power: number[], to: Division[], shield: number[], ward: 'defense' | 'breakthrough') => {
     const received = new Float64Array(to.length);
@@ -108,10 +144,8 @@ function fight(sim: Sim, battle: Battle): void {
   strike(ours, push, theirs, hold, 'defense');
   strike(theirs, hold, ours, push, 'breakthrough');
 
-  const stamina = (list: Division[]) => list.reduce((sum, d) => sum + Math.max(0, d.org) * d.strength * DIVISIONS[d.kind].worth, 0);
-  const sum = (list: number[]) => list.reduce((a, b) => a + b, 0);
-  const [a, b] = [stamina(attackers) * sum(push), stamina(defenders) * sum(hold) * 1.7];
-  battle.odds = a / Math.max(1e-6, a + b);
+  const ratio = forecast(sim, attackers, province, defenders);
+  battle.odds = ratio / (1 + ratio);
 
   for (const d of ours) if (d.org <= BREAKING * DIVISIONS[d.kind].org || d.strength < 0.12) breakOff(sim, d);
   for (const d of theirs) if (d.org <= BREAKING * DIVISIONS[d.kind].org || d.strength < 0.12) retreat(sim, d);
@@ -164,6 +198,7 @@ export function retreat(sim: Sim, d: Division): void {
   }
   d.path = [best];
   d.retreating = true;
+  d.support = false;
   setOut(sim, d);
 }
 
@@ -181,20 +216,11 @@ function finish(sim: Sim, battle: Battle, attackers: Division[], defenders: Divi
     const who = a === undefined ? `${sim.nation(b).name} holds its ground` : `${sim.nation(a).name} breaks through`;
     sim.record('battle', battle.deaths > 60_000 ? 1 : 0, `Battle of ${place}: ${who}. ${Math.round(battle.deaths / 1000)},000 people fell.`, a === undefined ? [b] : [a, b], s);
   }
-  // Those who won march in.
-  for (const d of attackers) if (d.path.length > 0) setOut(sim, d);
-}
-
-/** A guess at who would win, as strength of the attackers against that of the defenders. */
-export function weigh(sim: Sim, attackers: Division[], province: number, defenders: Division[]): number {
-  const ground = TERRAIN[sim.map.terrain[province]];
-  let [a, b] = [0, 0];
+  // Those who won march in. Those who only lent their support stay where they are.
   for (const d of attackers) {
-    const link = linkBetween(sim, d.province, province);
-    a += vigor(sim, d) * DIVISIONS[d.kind].worth * (d.org / DIVISIONS[d.kind].org) * ground.attack * (link < 0 ? 0.42 : CROSSING[sim.map.kind[link] as 0]);
+    if (d.support) halt(sim, d);
+    else if (d.path.length > 0) setOut(sim, d);
   }
-  for (const d of defenders) b += vigor(sim, d) * DIVISIONS[d.kind].worth * (0.25 + 0.75 * (d.org / DIVISIONS[d.kind].org)) * (1 + 0.35 * d.dug);
-  return b === 0 ? Infinity : a / b;
 }
 
 export const TYPICAL_ORG = DIVISIONS[INFANTRY].org;

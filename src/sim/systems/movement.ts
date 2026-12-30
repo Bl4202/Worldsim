@@ -19,8 +19,9 @@ export function linkBetween({ map: { first, neighbor } }: Sim, a: number, b: num
 }
 
 /** Sends a division to a province by the quickest way. */
-export function sendTo(sim: Sim, d: Division, to: number, sea: boolean): boolean {
+export function sendTo(sim: Sim, d: Division, to: number, sea: boolean, support = false): boolean {
   if (d.retreating || d.province === to) return false;
+  d.support = support;
   if (d.path.length > 0 && d.path[d.path.length - 1] === to) return true;
   const path = findWay(sim, d, to, sea);
   if (!path) return false;
@@ -88,6 +89,7 @@ export function halt(sim: Sim, d: Division): void {
   d.path = [];
   d.arrives = 0;
   d.retreating = false;
+  d.support = false;
 }
 
 /** True when a province holds divisions that would fight this nation. */
@@ -103,6 +105,8 @@ export function setOut(sim: Sim, d: Division): void {
     attack(sim, d, next);
     return;
   }
+  // There is nobody left to support an attack against.
+  if (d.support) return halt(sim, d);
   const n = linkBetween(sim, d.province, next);
   if (n < 0) return halt(sim, d);
   const kind = map.kind[n];

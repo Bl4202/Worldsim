@@ -18,6 +18,8 @@ export type SidePanel = 'nations' | 'wars' | 'history' | 'layers';
 
 /** Game hours that pass per real second. */
 export const SPEEDS = [1, 6, 24, 240, 720, 2400] as const;
+/** From this speed on, night would cross the map so often that it flashes. */
+const FLASHING_SPEED = 24;
 /** Until the player can choose a date, every world with nations starts here. */
 export const START_YEAR = 1936;
 
@@ -83,6 +85,8 @@ interface AppState extends Preferences {
   day: number;
   playing: boolean;
   speed: number;
+  /** Show day and night even at speeds where it flashes. Not remembered. */
+  fastDaylight: boolean;
   /** Another day of the year or hour to see the sunlight of, while time stands still. */
   light: { dayOfYear: number | null; hour: number | null };
 
@@ -144,6 +148,7 @@ export const useApp = create<AppState>(() => ({
   day: 0,
   playing: false,
   speed: 24,
+  fastDaylight: false,
   light: CLOCK_LIGHT,
   tool: 'inspect',
   selection: NOTHING_SELECTED,
@@ -181,6 +186,9 @@ function areaColors(s: PaintSource, mode: MapModeId): Painted | null {
 export const repaints = (s: AppState, before: AppState): boolean =>
   mapMode(s.mode).base === 'areas' && !!s.game && paintedFrom(s.mode, s).some((k, i) => k !== paintedFrom(s.mode, before)[i]);
 
+/** True when day and night are left out so the map does not flash. A sun moved by hand stands still, so it shows. */
+export const nightHeld = (s: Pick<AppState, 'speed' | 'light' | 'fastDaylight'>): boolean => !s.fastDaylight && s.speed >= FLASHING_SPEED && s.light === CLOCK_LIGHT;
+
 export function mapStyle(s: AppState, modeId: MapModeId = s.mode): MapStyle {
   const strength = (id: OverlayId) => (s.overlays[id].on ? s.overlays[id].strength : 0);
   const mode = mapMode(modeId);
@@ -200,7 +208,7 @@ export function mapStyle(s: AppState, modeId: MapModeId = s.mode): MapStyle {
     // Shading changes how light a colour looks, so maps that show amounts keep it faint.
     relief: strength('relief') * (isScale(modeId) ? 0.4 : 1),
     plateLines: strength('plateLines'),
-    sunlight: strength('sunlight'),
+    sunlight: nightHeld(s) ? 0 : strength('sunlight'),
     guides: s.guides,
   };
 }

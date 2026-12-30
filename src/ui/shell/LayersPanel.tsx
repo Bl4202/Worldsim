@@ -20,6 +20,7 @@ export function LayersPanel() {
   const overlays = useApp((s) => s.overlays);
   const hasNations = useApp((s) => !!s.game);
   const started = useApp((s) => !!s.live);
+  const fastDaylight = useApp((s) => s.fastDaylight);
   const [pictures, setPictures] = useState<Record<string, string>>({});
   const useful = (item: { needsNations?: boolean }) => hasNations || !item.needsNations;
 
@@ -56,6 +57,12 @@ export function LayersPanel() {
                 <input type="number" min={5} max={100} step={5} value={Math.round(strength * 100)} aria-label={`${o.name} strength`}
                   onChange={(e) => setOverlay(o.id, { on: true, strength: Math.max(0.05, Math.min(1, e.target.valueAsNumber / 100 || 0.05)) })} />%
               </label>
+              {o.id === 'sunlight' && (
+                <p className="note">
+                  Off from 1 day a second, so the map does not flash.
+                  <label><input type="checkbox" checked={fastDaylight} onChange={(e) => setApp({ fastDaylight: e.target.checked })} /> Show it anyway (flashes)</label>
+                </p>
+              )}
             </li>
           );
         })}

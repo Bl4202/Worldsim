@@ -9,7 +9,7 @@ import type { Building, Goal, PactKind, Sim } from './world.ts';
 
 /** Everything anyone can ask of the world. Players, the computer and gods all use these. */
 export type Command =
-  | { type: 'move'; nation: number; units: number[]; to: number; sea?: boolean }
+  | { type: 'move'; nation: number; units: number[]; to: number; sea?: boolean; support?: boolean }
   | { type: 'halt'; nation: number; units: number[] }
   | { type: 'disband'; nation: number; units: number[] }
   | { type: 'train'; nation: number; kind: number; days: number }
@@ -33,7 +33,7 @@ export function execute(sim: Sim, c: Command): boolean {
       let any = false;
       for (const id of c.units) {
         const d = sim.state.divisions.get(id);
-        if (d?.nation === c.nation) any = sendTo(sim, d, c.to, c.sea ?? false) || any;
+        if (d?.nation === c.nation) any = sendTo(sim, d, c.to, c.sea ?? false, c.support) || any;
       }
       return any;
     }
