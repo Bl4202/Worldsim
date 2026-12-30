@@ -13,6 +13,8 @@ const CROSSING = { [LINK.land]: 1, [LINK.river]: 0.72, [LINK.strait]: 0.5, [LINK
 const [HIT_WARDED, HIT_OPEN] = [0.1, 0.4];
 /** Organisation and health that every hit costs. */
 const [ORG_PER_HIT, HEALTH_PER_HIT] = [0.24, 0.1];
+/** How much harder a dug-in division holds, and any division that defends its own land. */
+const [ENTRENCHED, HOME_GROUND] = [0.45, 1.15];
 /** Below this part of its organisation a division falls back. */
 const BREAKING = 0.05;
 
@@ -59,7 +61,8 @@ function lines(sim: Sim, attackers: Division[], province: number, defenders: Div
     const link = linkBetween(sim, d.province, province);
     return vigor(sim, d) * ground.attack * (CROSSING[(link < 0 ? LINK.land : map.kind[link]) as 0] ?? 1);
   });
-  const hold = theirs.map((d) => vigor(sim, d) * (1 + 0.35 * d.dug));
+  const owner = sim.state.owner[map.stateOf[province]];
+  const hold = theirs.map((d) => vigor(sim, d) * (1 + ENTRENCHED * d.dug) * (d.nation === owner ? HOME_GROUND : 1));
   return { ours, theirs, push, hold };
 }
 

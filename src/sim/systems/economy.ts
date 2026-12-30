@@ -77,6 +77,9 @@ function trade(sim: Sim, free: Float32Array): Float32Array {
   return enough;
 }
 
+/** How much more arms a nation that expects an attack gets out of its factories. */
+const EXTRA_SHIFTS = 1.8;
+
 /** Several days of building, making arms, research and training. */
 export function economy(sim: Sim, days: number): void {
   const { state, totals } = sim;
@@ -85,7 +88,9 @@ export function economy(sim: Sim, days: number): void {
   const materials = trade(sim, free);
   for (const n of sim.living()) {
     build(sim, n, free[n.id] * BUILD_PER_DAY * days * (1 + traitSum(n, 'building')), days);
-    const output = totals.military[n.id] * MAKE_PER_DAY * days * ECONOMY[n.economy].output * (1 + traitSum(n, 'output')) * materials[n.id];
+    // Factories run extra shifts while an attack is expected.
+    const shifts = !sim.fighting(n.id) && sim.threats(n.id).length > 0 ? EXTRA_SHIFTS : 1;
+    const output = totals.military[n.id] * MAKE_PER_DAY * days * ECONOMY[n.economy].output * shifts * (1 + traitSum(n, 'output')) * materials[n.id];
     EQUIPMENT.forEach((e, k) => (n.stock[k] += (output * n.lines[k]) / EQUIPMENT_INFO[e].work));
     // Things rust, and old ones are thrown out.
     for (let k = 0; k < n.stock.length; k++) n.stock[k] *= 1 - 0.0004 * days;
@@ -133,7 +138,7 @@ function learn(sim: Sim, nation: Nation, days: number): void {
 /** Trains new divisions and hands them out when there is enough equipment. */
 function drill(sim: Sim, nation: Nation, days: number): void {
   if (nation.training.length === 0) return;
-  const speed = sim.fighting(nation.id) ? 1.5 : 1;
+  const speed = sim.fighting(nation.id) || sim.threats(nation.id).length > 0 ? 1.5 : 1;
   const waiting = [];
   for (const unit of nation.training) {
     unit.days -= days * speed;

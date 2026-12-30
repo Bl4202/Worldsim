@@ -579,6 +579,13 @@ export class Sim {
     return this.totals.army[nation] * this.quality(nation);
   }
 
+  /** Those who have announced a claim on a nation and are getting ready to attack it. */
+  threats(nation: number): number[] {
+    const out: number[] = [];
+    for (const n of this.state.nations) if (n.alive && n.plot?.goal.target === nation) out.push(n.id);
+    return out;
+  }
+
   /** How much better or worse its weapons are than what the time offers. */
   quality(nation: number): number {
     return 1.05 ** (this.state.nations[nation].tech - this.year);

@@ -1,4 +1,4 @@
-import { DIVISIONS, MILITIA } from '../../content/forces.ts';
+import { DIVISIONS, INFANTRY, MILITIA } from '../../content/forces.ts';
 import { IDEOLOGY_INFO, SYMPATHY } from '../../content/ideologies.ts';
 import { freshColor } from '../../mapbuild/nationColors.ts';
 import { type Nation, NONE, type Sim } from '../world.ts';
@@ -10,6 +10,10 @@ import { declareWar } from './war.ts';
 
 /** Years until people feel at home in a nation that took their land. */
 const NEW_HOME_YEARS = 28;
+/** What rebels can put up next to the army they rise against, in a civil war and for freedom; and a government next to the rebels. */
+const [CIVIL_ARMY, FREEDOM_ARMY, LOYAL_ARMY] = [1, 0.8, 0.9];
+/** The part of the people that can take up arms at once. */
+const RISING = 0.05;
 
 /** Adds a nation to the world and gives it its land. */
 function found(sim: Sim, name: string, government: string, ideology: number, states: number[], from: Nation, rebelOf: number): Nation {
@@ -46,15 +50,24 @@ function secede(sim: Sim, n: Nation, states: number[]): void {
   }
 }
 
-/** Raises a rebel army from the people. */
-function rise(sim: Sim, n: Nation, states: number[], most: number): void {
-  let people = 0;
-  for (const s of states) people += sim.state.population[s];
-  const count = Math.max(2, Math.min(most, Math.round((people * 0.007) / DIVISIONS[MILITIA].men)));
+/** What an army is worth in a fight. */
+const worth = (sim: Sim, nation: number): number => sim.army(nation).reduce((sum, d) => sum + DIVISIONS[d.kind].worth * d.strength, 0);
+
+/** People take up arms, every other division of trained soldiers, until their army is worth `goal` or nobody is left. */
+function rise(sim: Sim, n: Nation, states: number[], goal: number): void {
   const places = states.map((s) => sim.map.states[s].key).filter((p) => sim.state.controller[p] === n.id);
   if (places.length === 0) return;
-  for (let i = 0; i < count; i++) sim.addDivision(n.id, MILITIA, places[i % places.length], 0.9, 0.1);
-  n.stock[0] += count * 500;
+  let people = states.reduce((sum, s) => sum + sim.state.population[s], 0) * RISING;
+  let now = worth(sim, n.id);
+  for (let i = 0; i < 40 && now < goal; i++) {
+    const kind = i % 2 === 0 ? INFANTRY : MILITIA;
+    people -= DIVISIONS[kind].men;
+    if (people < 0 && i > 1) break;
+    now += 0.9 * DIVISIONS[kind].worth;
+    sim.addDivision(n.id, kind, places[i % places.length], 0.9, 0.1);
+    n.stock[0] += 900;
+    n.stock[1] += 30;
+  }
 }
 
 /** The nation breaks in two. Returns false when it cannot be split. */
@@ -102,7 +115,9 @@ export function civilWar(sim: Sim, n: Nation, rival: number): boolean {
     rebels.stock[k] += v * share;
     n.stock[k] -= v * share;
   });
-  rise(sim, rebels, region, 6);
+  rise(sim, rebels, region, Math.max(1, CIVIL_ARMY * worth(sim, n.id)));
+  // Loyal people stand by a government whose army has melted away.
+  rise(sim, n, sim.statesOf[n.id], LOYAL_ARMY * worth(sim, rebels.id));
   n.stability = Math.min(0.55, n.stability + 0.25);
   n.support[rival] *= 0.4;
   const total = n.support.reduce((a, b) => a + b, 0);
@@ -129,7 +144,7 @@ export function revive(sim: Sim, id: number, states: number[], ideology: number)
   if (!cities.includes(n.capital)) n.capital = cities.length > 0 ? cities.reduce((a, b) => (sim.points(b) > sim.points(a) ? b : a)) : -1;
   sim.refresh();
   secede(sim, n, states);
-  rise(sim, n, states, 3);
+  rise(sim, n, states, 1);
   sim.count();
   return n;
 }
@@ -190,8 +205,8 @@ function rebel(sim: Sim, n: Nation, region: number[], foreign: boolean): void {
     rebels = found(sim, world.states[place].name, IDEOLOGY_INFO[ideology].government, ideology, region, n, NONE);
     for (const s of region) state.home[s] = rebels.id;
     secede(sim, rebels, region);
-    rise(sim, rebels, region, 6);
   }
+  rise(sim, rebels, region, Math.max(1, FREEDOM_ARMY * worth(sim, n.id)));
   // Soldiers of the old nation who stand there have to leave.
   for (const d of sim.army(n.id)) {
     if (d.province >= sim.map.land || state.controller[d.province] !== rebels.id) continue;

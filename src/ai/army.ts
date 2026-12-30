@@ -16,6 +16,8 @@ interface Post {
 /** Days between new orders in war, and between changes of the garrisons in peace. */
 const [ORDERS_DAYS, GARRISON_DAYS] = [1, 30];
 const ASSEMBLE_DAYS = 28;
+/** Days between changes on a border that expects an attack; GARRISON_DAYS is a multiple of it. */
+const WATCH_DAYS = 5;
 
 /** The generals of every nation give their orders. */
 export function armies(sim: Sim, supply: Supply): void {
@@ -47,8 +49,39 @@ export function armies(sim: Sim, supply: Supply): void {
     if (own[n.id].length === 0 || n.beaten) continue;
     if (active[n.id]) {
       if ((day + n.id) % ORDERS_DAYS === 0) campaign(sim, supply, n, own[n.id], fronts, force);
-    } else if ((day + n.id) % GARRISON_DAYS === 0) garrison(sim, n, own[n.id]);
+    } else if ((day + n.id) % WATCH_DAYS === 0) {
+      const threats = sim.threats(n.id);
+      if (threats.length > 0 && entrench(sim, n, own[n.id], threats)) continue;
+      if ((day + n.id) % GARRISON_DAYS === 0) garrison(sim, n, own[n.id]);
+    }
   }
+}
+
+/**
+ * Puts the army on the border with those who are about to attack, where it digs in. Returns false when they
+ * cannot come by land.
+ */
+function entrench(sim: Sim, n: Nation, own: Division[], threats: number[]): boolean {
+  const { map, state } = sim;
+  const foes = new Set(threats);
+  const posts: { province: number; weight: number }[] = [];
+  for (const s of sim.statesOf[n.id]) {
+    for (const p of map.states[s].provinces) {
+      if (state.controller[p] !== n.id) continue;
+      for (let k = map.first[p]; k < map.first[p + 1]; k++) {
+        if (map.kind[k] > LINK.strait || !foes.has(state.controller[map.neighbor[k]])) continue;
+        posts.push({ province: p, weight: 1 + 0.2 * map.points[p] });
+        break;
+      }
+    }
+  }
+  if (posts.length === 0) return false;
+  // One division stays with the government.
+  const capital = sim.capitalProvince(n);
+  if (capital !== NONE && state.controller[capital] === n.id && !posts.some((p) => p.province === capital)) posts.push({ province: capital, weight: 0.5 });
+  // The seas are still safe, so land overseas gets its share too.
+  distribute(sim, n, own, posts, true);
+  return true;
 }
 
 /** In peace the army guards the cities and the borders with those it does not trust. */

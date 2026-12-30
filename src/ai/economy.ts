@@ -26,16 +26,19 @@ export const ambition = (n: Nation): number => Math.max(0, IDEOLOGY_INFO[n.ideol
 function govern(sim: Sim, n: Nation, lacking: Float64Array): void {
   const { totals, state } = sim;
   const war = sim.fighting(n.id);
+  // Whoever expects to be attacked gets ready as if the war were already there.
+  const threatened = !war && sim.threats(n.id).length > 0;
+  const mobilised = war || threatened;
   const lost = totals.points[n.id] > 0 ? totals.lost[n.id] / totals.points[n.id] : 0;
-  const arming = war || n.plot !== null || state.tension > 45;
+  const arming = mobilised || n.plot !== null || state.tension > 45;
 
   // ---- laws ----
   if (n.power >= LAW_COST) {
     const people = reserves(sim, n);
-    let draft = war ? (people < 40_000 || lost > 0.15 ? n.conscription + 1 : Math.max(2, n.conscription)) : arming ? 2 : 1;
+    let draft = mobilised ? (people < 40_000 || lost > 0.15 ? n.conscription + 1 : Math.max(2, n.conscription)) : arming ? 2 : 1;
     draft = Math.min(CONSCRIPTION.length - 1, draft);
     while (draft > 1 && n.warSupport < DRAFT_SUPPORT[draft]) draft--;
-    let economy = war ? (lost > 0.1 || n.exhaustion > 0.15 ? 3 : 2) : arming ? 1 : 0;
+    let economy = war ? (lost > 0.1 || n.exhaustion > 0.15 ? 3 : 2) : threatened ? 2 : arming ? 1 : 0;
     while (economy > 0 && n.warSupport < ECONOMY[economy].warSupport) economy--;
     if (economy > n.economy || (!arming && economy < n.economy)) sim.queue.push({ type: 'law', nation: n.id, law: 'economy', level: economy });
     else if (draft > n.conscription || (!war && draft < n.conscription)) sim.queue.push({ type: 'law', nation: n.id, law: 'conscription', level: draft });
@@ -45,7 +48,7 @@ function govern(sim: Sim, n: Nation, lacking: Float64Array): void {
   const crews = Math.ceil(freeFactories(sim, n) / 15);
   if (n.projects.length < crews) {
     const [civilian, military] = [totals.civilian[n.id], totals.military[n.id]];
-    const share = (war ? 0.5 : arming ? 0.42 : 0.26 + 0.1 * Math.min(1, ambition(n)));
+    const share = (mobilised ? 0.5 : arming ? 0.42 : 0.26 + 0.1 * Math.min(1, ambition(n)));
     let kind: Building = military < share * (civilian + military) ? 'military' : 'civilian';
     const roll = sim.rng.float();
     if (roll < 0.12) kind = 'infrastructure';
@@ -59,7 +62,7 @@ function govern(sim: Sim, n: Nation, lacking: Float64Array): void {
   const men = DIVISIONS[INFANTRY].men;
   const count = totals.divisions[n.id] + n.training.length;
   const works = totals.military[n.id];
-  const goal = Math.max(1, war ? Math.min((people * WAR_ARMY) / men, 4 + works * 6) : Math.min(((people * PEACE_ARMY) / men) * (arming ? 1.9 : 1) * (1 + 0.35 * ambition(n)), 2 + works * 4));
+  const goal = Math.max(1, mobilised ? Math.min((people * WAR_ARMY) / men, 4 + works * 6) : Math.min(((people * PEACE_ARMY) / men) * (arming ? 1.9 : 1) * (1 + 0.35 * ambition(n)), 2 + works * 4));
   if (count < goal) {
     const batch = Math.min(Math.ceil(goal * 0.12), Math.floor(reserves(sim, n) / men), Math.ceil(goal - count));
     const modern = n.tech >= TANKS;

@@ -39,7 +39,8 @@ function stabilityGoal(sim: Sim, n: Nation): number {
 
 function warSupportGoal(sim: Sim, n: Nation): number {
   const attacked = sim.state.wars.some((w) => w.members.some((m) => m.nation === n.id && !m.attacker));
-  return 0.22 + IDEOLOGY_INFO[n.ideology].warSupport + traitSum(n, 'warSupport') + 0.0035 * sim.state.tension + (attacked ? 0.4 : sim.fighting(n.id) ? 0.12 : 0) - 0.5 * n.exhaustion;
+  const danger = attacked ? 0.4 : sim.fighting(n.id) ? 0.12 : sim.threats(n.id).length > 0 ? 0.3 : 0;
+  return 0.22 + IDEOLOGY_INFO[n.ideology].warSupport + traitSum(n, 'warSupport') + 0.0035 * sim.state.tension + danger - 0.5 * n.exhaustion;
 }
 
 const clamp = (v: number, low = 0, high = 1) => Math.max(low, Math.min(high, v));

@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { DIVISIONS } from '../src/content/forces.ts';
 import { LIBERAL, NATIONALIST } from '../src/content/ideologies.ts';
 import { NameMaker } from '../src/gen/names.ts';
 import { People } from '../src/gen/people.ts';
@@ -108,6 +109,59 @@ describe('battles', () => {
   });
 });
 
+describe('defence', () => {
+  it('is harder to break when dug in, and on its own land', () => {
+    const { sim, a, b, p, q, army } = faceOff('ground');
+    const defenders = army(b, q, 2);
+    const attackers = army(a, p, 4);
+    const open = forecast(sim, attackers, q, defenders);
+    for (const d of defenders) d.dug = 1;
+    const dug = forecast(sim, attackers, q, defenders);
+    expect(dug).toBeLessThan(open);
+    sim.state.owner[sim.map.stateOf[q]] = a;
+    expect(forecast(sim, attackers, q, defenders)).toBeGreaterThan(dug);
+  });
+
+  it('is prepared by whoever sees an attack coming', () => {
+    const after = (plotted: boolean) => {
+      const clock = start('warning');
+      const { sim } = clock;
+      const [a, b] = rivals(sim);
+      sim.nation(b).stock = [20_000, 1_000, 0, 0];
+      if (plotted) sim.nation(a).plot = { goal: { kind: 'conquer', by: a, target: b, states: sim.statesOf[b].slice() }, until: sim.state.day + 9999 };
+      expect(sim.threats(b)).toEqual(plotted ? [a] : []);
+      expect(run(clock, 120)).toEqual([]);
+      const { map, state } = sim;
+      const borders = (province: number) => {
+        for (let k = map.first[province]; k < map.first[province + 1]; k++) if (map.kind[k] <= LINK.strait && state.controller[map.neighbor[k]] === a) return true;
+        return false;
+      };
+      const own = sim.army(b);
+      return { divisions: own.length, watching: own.filter((d) => d.province < map.land && borders(d.province)).length };
+    };
+    const [calm, warned] = [after(false), after(true)];
+    expect(warned.divisions).toBeGreaterThan(calm.divisions);
+    expect(warned.watching).toBeGreaterThan(calm.watching);
+  });
+
+  it('gets help from neighbours who fear the attacker', () => {
+    const clock = start('help');
+    const { sim } = clock;
+    const [a, b] = rivals(sim);
+    for (const o of sim.living()) {
+      if (o.id === a || o.id === b) continue;
+      sim.remember(o.id, a, -80);
+      sim.remember(o.id, b, 80);
+    }
+    invade(clock);
+    clock.hour();
+    const [war] = sim.state.wars;
+    const helpers = war.members.filter((m) => !m.attacker && m.nation !== b);
+    expect(helpers.length).toBeGreaterThan(0);
+    expect(sim.state.log.at(-1)!.text).toContain(sim.nation(helpers[0].nation).name);
+  });
+});
+
 describe('war', () => {
   const clock = start();
   const { sim } = clock;
@@ -211,6 +265,10 @@ describe('rebellion', () => {
     const rebels = sim.state.nations[count];
     expect(rebels.rebelOf).toBe(n.id);
     expect(sim.atWar(rebels.id, n.id)).toBe(true);
+    // Neither side starts without a chance.
+    const worth = (id: number) => sim.army(id).reduce((sum, d) => sum + DIVISIONS[d.kind].worth * d.strength, 0);
+    expect(worth(rebels.id) / worth(n.id)).toBeGreaterThan(0.6);
+    expect(worth(n.id) / worth(rebels.id)).toBeGreaterThan(0.6);
     expect(sim.statesOf[n.id].length + sim.statesOf[rebels.id].length).toBe(all);
     expect(rebels.color).not.toEqual(n.color);
     expect(run(clock, 6 * yearLength, () => !sim.atWar(rebels.id, n.id))).toEqual([]);
