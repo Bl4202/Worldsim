@@ -10,8 +10,17 @@ export async function fetchWorlds(): Promise<WorldFile[]> {
 /** Reads a world in the background and shows it when it is ready. */
 export function loadWorld(source: WorldSource): void {
   if (getApp().screen === 'loading') return;
+  run(new Worker(new URL('../workers/worldLoader.worker.ts', import.meta.url), { type: 'module' }), source);
+}
+
+/** The web version's own world. */
+export function loadHostedWorld(): void {
+  if (getApp().screen === 'loading') return;
+  run(new Worker(new URL('../web/webLoader.worker.ts', import.meta.url), { type: 'module' }), new URL('world.bin.gz', document.baseURI).href);
+}
+
+function run(worker: Worker, request: WorldSource | string): void {
   setApp({ screen: 'loading', error: null, progress: { percent: 0, message: 'Opening the file' } });
-  const worker = new Worker(new URL('../workers/worldLoader.worker.ts', import.meta.url), { type: 'module' });
   const fail = (message: string) => {
     worker.terminate();
     setApp({ screen: 'start', error: message });
@@ -25,5 +34,5 @@ export function loadWorld(source: WorldSource): void {
       openWorld(data.map);
     }
   };
-  worker.postMessage(source);
+  worker.postMessage(request);
 }

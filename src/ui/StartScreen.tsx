@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import { fetchWorlds, loadWorld } from '../app/loadWorld.ts';
+import { fetchWorlds, loadHostedWorld, loadWorld } from '../app/loadWorld.ts';
 import { setApp, useApp } from '../app/store.ts';
 import type { WorldFile } from '../../tools/worldServer.ts';
 import { formatSize } from './format.ts';
@@ -14,7 +14,7 @@ export function StartScreen() {
   const picker = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
-    fetchWorlds().then(setWorlds, () => setWorlds([]));
+    if (!__HOSTED__) fetchWorlds().then(setWorlds, () => setWorlds([]));
   }, []);
 
   return (
@@ -40,6 +40,12 @@ export function StartScreen() {
             <h2>Choose a world <small>made in The World Crucible (.twc)</small></h2>
             {error && <p className="error" role="alert">{error}</p>}
             <div className="cards">
+              {__HOSTED__ && (
+                <button type="button" className="card" onClick={loadHostedWorld}>
+                  <strong>Forma2</strong>
+                  <span>About 31 MB to download. Best in a desktop browser.</span>
+                </button>
+              )}
               {worlds?.map((w) => (
                 <button type="button" key={w.name} className="card" onClick={() => loadWorld({ ...w, url: `/worlds/${encodeURIComponent(w.name)}` })}>
                   <strong>{w.name.replace(/\.twc$/i, '')}</strong>

@@ -15,12 +15,14 @@ function mapVersion(): string {
   return hash.digest('hex').slice(0, 12);
 }
 
-export default defineConfig({
+export default defineConfig(({ mode }) => ({
+  // The web version is served from a folder, and carries web/ with its ready-made world.
+  ...(mode === 'web' ? { base: './', publicDir: 'web' } : {}),
   plugins: [react(), worldServer(import.meta.dirname)],
-  define: { __MAP_VERSION__: JSON.stringify(mapVersion()) },
+  define: { __MAP_VERSION__: JSON.stringify(mapVersion()), __HOSTED__: JSON.stringify(mode === 'web') },
   server: { port: 5180, strictPort: true, host: 'localhost' },
   preview: { port: 5181, strictPort: true, host: 'localhost' },
   worker: { format: 'es' },
   build: { target: 'es2024', chunkSizeWarningLimit: 2000 },
   test: { include: ['tests/**/*.test.ts'], environment: 'node' },
-});
+}));
