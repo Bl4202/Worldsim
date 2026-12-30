@@ -69,6 +69,8 @@ export class Paths {
   private readonly queue: Uint16Array;
   private stamp = 0;
   private readonly voyages = new Map<number, number[] | null>();
+  /** Numbers the seas that are not connected to each other, from 1 up. A coast has the number of its sea, other land 0. */
+  readonly water: Uint16Array;
 
   constructor(map: SimMap) {
     this.map = map;
@@ -76,6 +78,31 @@ export class Paths {
     this.from = new Uint16Array(map.waterEnd);
     this.seen = new Uint32Array(map.waterEnd);
     this.queue = new Uint16Array(map.waterEnd);
+    this.water = this.waters();
+  }
+
+  private waters(): Uint16Array {
+    const { first, neighbor, kind, land, waterEnd } = this.map;
+    const { queue } = this;
+    const water = new Uint16Array(waterEnd);
+    let count = 0;
+    for (let start = land; start < waterEnd; start++) {
+      if (water[start] > 0) continue;
+      water[start] = ++count;
+      queue[0] = start;
+      for (let i = 0, end = 1; i < end; i++) {
+        for (let n = first[queue[i]]; n < first[queue[i] + 1]; n++) {
+          const q = neighbor[n];
+          if (kind[n] !== LINK.sea || water[q] > 0) continue;
+          water[q] = count;
+          queue[end++] = q;
+        }
+      }
+    }
+    for (let p = 0; p < land; p++) {
+      for (let n = first[p]; n < first[p + 1] && water[p] === 0; n++) if (kind[n] === LINK.coast) water[p] = water[neighbor[n]];
+    }
+    return water;
   }
 
   /**

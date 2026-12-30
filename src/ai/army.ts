@@ -19,6 +19,12 @@ const ASSEMBLE_DAYS = 28;
 /** Days between changes on a border that expects an attack; GARRISON_DAYS is a multiple of it. */
 const WATCH_DAYS = 5;
 
+/** The part of all warships that may be hostile before only a few are risked at sea, and before nobody lands on a hostile coast. */
+const [SAIL_RISK, LAND_RISK] = [0.8, 0.6];
+/** Days between two waves of transports, and the part of the army that never leaves: usually, next to someone dangerous, and when the enemy rules the sea. */
+const WAVE_DAYS = 4;
+const [HOME_GUARD, STRONG_GUARD, MOST_STAY] = [0.25, 0.4, 0.65];
+
 /** The generals of every nation give their orders. */
 export function armies(sim: Sim, supply: Supply): void {
   const { state, map } = sim;
@@ -144,6 +150,10 @@ interface Staff {
   force: Float32Array;
   /** Own places on the front with the enemy places next to them. */
   front: Map<number, number[]>;
+  /** All its divisions, also those at sea and in battle. */
+  size: number;
+  /** The states that this nation went to war for. */
+  aims: Set<number>;
 }
 
 /** The strength of the enemy next to a place, leaving one place out. */
@@ -171,7 +181,7 @@ function surrounded({ sim, n }: Staff, province: number): number {
 
 function campaign(sim: Sim, supply: Supply, n: Nation, own: Division[], fronts: Post[][], force: Float32Array): void {
   const { map } = sim;
-  const staff: Staff = { sim, supply, n, force, front: new Map(fronts[n.id].map((p) => [p.province, p.foes])) };
+  const staff: Staff = { sim, supply, n, force, size: own.length, front: new Map(fronts[n.id].map((p) => [p.province, p.foes])), aims: new Set(sim.state.wars.flatMap((w) => w.goals.filter((g) => g.by === n.id).flatMap((g) => g.states))) };
   const landing = land(sim, n, own, staff.front.size > 0, seaDanger(sim, n.id), force);
   const free = own.filter((d) => d.battle < 0 && !d.retreating && !landing.has(d.id) && d.province < map.land);
   callOff(staff, own);
@@ -232,7 +242,7 @@ function attacks(staff: Staff, free: Division[]): Set<number> {
     const near = sides.flatMap((p) => ready.get(p) ?? []);
     const chance = forecast(sim, [...already, ...near], q, defenders);
     // Cities matter most, then enemies who have pushed forward and can be cut off.
-    const score = 0.5 * map.points[q] + 4 * surrounded(staff, q) + Math.min(4, chance) - 0.3 * threat(staff, q);
+    const score = (staff.aims.has(map.stateOf[q]) ? 3 : 0) + 0.5 * map.points[q] + 4 * surrounded(staff, q) + Math.min(4, chance) - 0.3 * threat(staff, q);
     return { q, defenders, already, near, chance, score };
   }).filter((t) => t.chance >= need).sort((a, b) => b.score - a.score || a.q - b.q);
 
@@ -296,7 +306,7 @@ function defend(staff: Staff, list: Division[], fronts: Post[][]): void {
   const { sim, supply, n, force, front } = staff;
   const { map, queue } = sim;
   if (list.length === 0) return;
-  const { zone, ports } = sim.zonesFor(n.id);
+  const { zone } = sim.zonesFor(n.id);
   /** How many already stand in a place or are on their way there. */
   const there = new Map<number, number>();
   for (const d of list) there.set(bound(d), (there.get(bound(d)) ?? 0) + 1);
@@ -314,7 +324,8 @@ function defend(staff: Staff, list: Division[], fronts: Post[][]): void {
     const danger = foes.reduce((sum, q) => sum + force[q], 0);
     const capital = province === sim.capitalProvince(n) ? 6 : 0;
     // A quiet stretch needs a watch, not a crowd.
-    add(province, danger, scale * (3 * danger + 0.4 * map.points[province] + capital), danger > 0 ? Math.floor(supply.room(province)) : 1);
+    const aim = foes.some((q) => staff.aims.has(map.stateOf[q])) ? 2 : 0;
+    add(province, danger, scale * (3 * danger + 0.4 * map.points[province] + capital + aim), danger > 0 ? Math.floor(supply.room(province)) : 1);
   };
   for (const [p, foes] of front) addFront(p, foes, 1);
   for (const o of sim.living()) {
@@ -390,13 +401,36 @@ function defend(staff: Staff, list: Division[], fronts: Post[][]): void {
     reserves(staff, idle.filter((d) => !taken.has(d.id)), posts);
   }
 
-  // Ships carry the rest to where they are most needed, if the sea is safe enough and there is a way.
-  if (stranded.length === 0 || seaDanger(sim, n.id) >= 0.6) return;
-  const goals = [...stations.values()].flat().sort((a, b) => b.value - a.value || a.province - b.province);
-  const coast = goals.filter((g) => ports[zone[g.province]] !== undefined);
-  if (coast.length === 0) return;
+  ship(staff, list, stranded, [...stations.values()].flat());
+}
+
+/** Ships carry those without a front to where they are most needed, wave after wave. Some always stay at home. */
+function ship({ sim, n, size }: Staff, list: Division[], stranded: Division[], stations: Station[]): void {
+  if (stranded.length === 0) return;
+  const { map, queue, state } = sim;
+  const { zone, ports } = sim.zonesFor(n.id);
+  const { water } = sim.paths;
+  /** The best places that can be reached from a piece of land over the sea. */
+  const goals = new Map<number, Station[]>();
+  const reach = (from: number) => {
+    let list = goals.get(from);
+    if (!list) {
+      const seas = new Set((ports[from] ?? []).map((p) => water[p]));
+      list = stations.filter((g) => ports[zone[g.province]]?.some((p) => seas.has(water[p]))).sort((a, b) => b.value - a.value || a.province - b.province).slice(0, 6);
+      goals.set(from, list);
+    }
+    return list;
+  };
+  const capital = sim.capitalProvince(n);
+  const home = capital !== NONE && state.controller[capital] === n.id ? zone[capital] : 0;
+  const inside = (d: Division) => bound(d) < map.land && zone[bound(d)] === home;
+  let guard = list.filter(inside).length - Math.ceil(size * (seaDanger(sim, n.id) >= SAIL_RISK ? MOST_STAY : sim.threats(n.id).length > 0 ? STRONG_GUARD : HOME_GUARD));
   stranded.forEach((d, i) => {
-    if (d.path.length === 0 && ports[zone[d.province]] !== undefined && (sim.state.day + d.id) % 30 === 0) queue.push({ type: 'move', nation: n.id, units: [d.id], to: coast[i % Math.min(coast.length, 6)].province, sea: true });
+    if (d.path.length > 0 || !rested(d) || (state.day + d.id) % WAVE_DAYS !== 0) return;
+    const coast = reach(zone[d.province]);
+    if (coast.length === 0) return;
+    if (home > 0 && inside(d) && guard-- <= 0) return;
+    queue.push({ type: 'move', nation: n.id, units: [d.id], to: coast[i % coast.length].province, sea: true });
   });
 }
 
@@ -456,30 +490,32 @@ function land(sim: Sim, n: Nation, own: Division[], hasFront: boolean, danger: n
     } else if (units.every((d) => d.province < map.land && d.path.length === 0)) n.landing = null;
     return new Set(plan.units);
   }
-  if (danger > 0.45 || own.length < 4 || !rng.chance(hasFront ? 0.015 : 0.09)) return new Set();
+  // Those who can reach the enemy in no other way take more risks.
+  if (danger > (hasFront ? 0.45 : LAND_RISK) || own.length < 4 || !rng.chance(hasFront ? 0.015 : 0.2)) return new Set();
   const ports: number[] = [];
   for (const s of sim.statesOf[n.id]) for (const p of map.states[s].provinces) if (map.coastal[p] && state.controller[p] === n.id) ports.push(p);
   if (ports.length === 0) return new Set();
+  const enemies = state.nations.map((o) => sim.atWar(n.id, o.id));
+  const { water } = sim.paths;
+  const seas = new Set(ports.map((p) => water[p]));
   let [to, from] = [-1, -1];
   let most = -Infinity;
-  for (const o of sim.living()) {
-    if (!sim.atWar(n.id, o.id)) continue;
-    for (const s of sim.statesOf[o.id]) {
-      if (!map.states[s].coastal) continue;
-      for (const p of map.states[s].provinces) {
-        if (!map.coastal[p] || !sim.atWar(n.id, state.controller[p])) continue;
-        const port = ports[(p * 7 + state.day) % ports.length];
-        const km = distanceKm(map.vec, map.radiusKm, p, port);
-        const score = map.points[p] * 0.6 - 2.5 * force[p] - km / 500 + rng.range(0, 3);
-        if (score > most) [to, from, most] = [p, port, score];
-      }
-    }
+  for (let p = 0; p < map.land; p++) {
+    const holder = state.controller[p];
+    if (!map.coastal[p] || holder === NONE || !enemies[holder] || !seas.has(water[p])) continue;
+    // Coasts that belong to an ally come first, and most of all the capital of one that has fallen.
+    const owner = state.owner[map.stateOf[p]];
+    const ally = owner !== NONE && owner !== holder && !enemies[owner] ? sim.nation(owner) : null;
+    const rescue = !ally ? 0 : ally.beaten && sim.capitalProvince(ally) === p ? 6 : 2;
+    const port = ports[(p * 7 + state.day) % ports.length];
+    const score = map.points[p] * 0.6 + rescue - 2.5 * force[p] - distanceKm(map.vec, map.radiusKm, p, port) / 700 + rng.range(0, 3);
+    if (score > most) [to, from, most] = [p, port, score];
   }
   if (to < 0) return new Set();
   // Sail from the port nearest to the goal.
-  for (const p of ports) if (distanceKm(map.vec, map.radiusKm, p, to) < distanceKm(map.vec, map.radiusKm, from, to)) from = p;
-  if (distanceKm(map.vec, map.radiusKm, from, to) > 4500) return new Set();
-  const size = Math.max(2, Math.min(10, Math.ceil(force[to] * 2.5 + 2), Math.floor(own.length * (hasFront ? 0.25 : 0.6))));
+  for (const p of ports) if (water[p] === water[to] && (water[from] !== water[to] || distanceKm(map.vec, map.radiusKm, p, to) < distanceKm(map.vec, map.radiusKm, from, to))) from = p;
+  if (distanceKm(map.vec, map.radiusKm, from, to) > (hasFront ? 4500 : 7500)) return new Set();
+  const size = Math.max(2, Math.min(hasFront ? 10 : 16, Math.ceil(force[to] * 2.5 + 2), Math.floor(own.length * (hasFront ? 0.25 : 0.6))));
   const team = own.filter((d) => d.battle < 0 && !d.retreating && d.province < map.land && d.strength > 0.6)
     .sort((a, b) => distanceKm(map.vec, map.radiusKm, a.province, from) - distanceKm(map.vec, map.radiusKm, b.province, from) || a.id - b.id).slice(0, size);
   if (team.length < 2) return new Set();

@@ -62,7 +62,9 @@ function govern(sim: Sim, n: Nation, lacking: Float64Array): void {
   const men = DIVISIONS[INFANTRY].men;
   const count = totals.divisions[n.id] + n.training.length;
   const works = totals.military[n.id];
-  const goal = Math.max(1, mobilised ? Math.min((people * WAR_ARMY) / men, 4 + works * 6) : Math.min(((people * PEACE_ARMY) / men) * (arming ? 1.9 : 1) * (1 + 0.35 * ambition(n)), 2 + works * 4));
+  // A treaty may allow only a small army, but nobody keeps to it once attacked.
+  const allowed = !mobilised && sim.treaty('disarmed', n.id) ? 0.35 : 1;
+  const goal = Math.max(1, allowed * (mobilised ? Math.min((people * WAR_ARMY) / men, 4 + works * 6) : Math.min(((people * PEACE_ARMY) / men) * (arming ? 1.9 : 1) * (1 + 0.35 * ambition(n)), 2 + works * 4)));
   if (count < goal) {
     const batch = Math.min(Math.ceil(goal * 0.12), Math.floor(reserves(sim, n) / men), Math.ceil(goal - count));
     const modern = n.tech >= TANKS;
@@ -71,7 +73,7 @@ function govern(sim: Sim, n: Nation, lacking: Float64Array): void {
       const kind = works < 1 || (war && lost > 0.2 && n.stock[0] < 1500) ? MILITIA : modern && works > 6 && roll < 0.14 ? ARMOURED : n.tech >= TRUCKS && works > 5 && roll < 0.24 ? MOTORISED : INFANTRY;
       sim.queue.push({ type: 'train', nation: n.id, kind, days: DIVISIONS[kind].trainingDays });
     }
-  } else if (!arming && count > goal * 1.4 + 1) {
+  } else if (allowed < 1 ? count > goal + 1 : !arming && count > goal * 1.4 + 1) {
     // Soldiers go home when peace holds. Their weapons go into store.
     const weakest = sim.army(n.id).filter((d) => d.battle < 0).sort((a, b) => DIVISIONS[a.kind].worth * a.strength - DIVISIONS[b.kind].worth * b.strength || a.id - b.id)[0];
     if (weakest) sim.queue.push({ type: 'disband', nation: n.id, units: [weakest.id] });

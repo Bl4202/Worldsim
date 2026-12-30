@@ -3,7 +3,7 @@ import { LINK } from '../../mapbuild/links.ts';
 import { NONE, type Goal, type Nation, type Sim, type War } from '../world.ts';
 import { factionOf, leaveFaction, opinion, subjectsOf } from './diplomacy.ts';
 import { muster } from './economy.ts';
-import { endWar, tidy } from './peace.ts';
+import { endWar, stateValue, tidy } from './peace.ts';
 import { bigNation } from './politics.ts';
 
 export const memberOf = (war: War, nation: number) => war.members.find((m) => m.nation === nation);
@@ -45,6 +45,11 @@ export function canAttack(sim: Sim, by: number, on: number): boolean {
   if (by === on || !us.alive || !them.alive || sim.atWar(by, on) || sim.isFriend(by, on) || us.beaten || them.beaten) return false;
   return !sim.pact('truce', by, on) && them.overlord !== by;
 }
+
+/** What a war is about, when its goal does not say more. */
+const AIMS: Partial<Record<Goal['kind'], string>> = {
+  claim: 'over land on their border', conquer: 'to conquer its land', puppet: 'to rule over it', topple: 'to bring down its government',
+};
 
 export function declareWar(sim: Sim, by: number, on: number, goal: Goal): boolean {
   const { state } = sim;
@@ -106,9 +111,10 @@ export function declareWar(sim: Sim, by: number, on: number, goal: Goal): boolea
   sim.remember(on, by, -60);
   sim.remember(by, on, -20);
   const list = (all: string[]) => (all.length > 3 ? `${all.slice(0, 2).join(', ')} and ${all.length - 2} others` : all.length < 2 ? all.join('') : `${all.slice(0, -1).join(', ')} and ${all.at(-1)}`);
+  const reason = goal.why ?? AIMS[goal.kind];
   const text = goal.kind === 'civil' ? `Civil war in ${them.name}: ${us.name} rises against the government.`
     : goal.kind === 'free' ? `${us.name} rises for its freedom from ${them.name}.${friends.length > 0 ? ` ${list(friends)} ${friends.length > 1 ? 'stand' : 'stands'} by the rebels.` : ''}`
-    : `${us.name} declares war on ${them.name}${helpers.length > 0 ? `, together with ${list(helpers)}` : ''}.${names.length > 0 ? ` ${list(names)} ${names.length > 1 ? 'stand' : 'stands'} by ${them.name}.` : ''}`;
+    : `${us.name} declares war on ${them.name}${reason ? ` ${reason}` : ''}${helpers.length > 0 ? `, together with ${list(helpers)}` : ''}.${names.length > 0 ? ` ${list(names)} ${names.length > 1 ? 'stand' : 'stands'} by ${them.name}.` : ''}`;
   const big = bigNation(sim, us) || bigNation(sim, them) || war.members.length > 5;
   sim.record(inner ? 'rebellion' : 'war', big ? 2 : 1, text, [by, on], sim.capitalState(them));
   sim.count();
@@ -256,6 +262,40 @@ export function surrender(sim: Sim, n: Nation): void {
   sim.record('surrender', bigNation(sim, n) ? 2 : 1, victor === undefined ? `${n.name} surrenders.` : `${n.name} surrenders to ${sim.nation(victor).name}.`, victor === undefined ? [n.id] : [n.id, victor], sim.capitalState(n));
 }
 
+/** Years without a change on the map after which enemies who share no front make peace. */
+const APART_YEARS = 0.25;
+
+/** True when two armies in a war can still get at each other over land. */
+function touching(sim: Sim, war: War): boolean {
+  const { map, state } = sim;
+  const side = new Int8Array(state.nations.length);
+  for (const m of war.members) if (!m.beaten) side[m.nation] = m.attacker ? 1 : -1;
+  for (let p = 0; p < map.land; p++) {
+    const us = side[state.controller[p]] ?? 0;
+    if (us === 0) continue;
+    for (let k = map.first[p]; k < map.first[p + 1]; k++) if (map.kind[k] <= LINK.strait && side[state.controller[map.neighbor[k]]] === -us) return true;
+  }
+  return false;
+}
+
+/** The side that holds clearly more of the other's land when a war dies down. What it won is not given back. */
+function ahead(sim: Sim, war: War): 'attacker' | 'defender' | null {
+  const gain = (attacker: boolean) => {
+    let [won, all] = [0, 0];
+    for (const m of war.members) {
+      if (m.attacker === attacker) continue;
+      for (const s of sim.statesOf[m.nation]) {
+        const value = stateValue(sim, s);
+        all += value;
+        if (memberOf(war, sim.holder(s))?.attacker === attacker) won += value;
+      }
+    }
+    return all > 0 ? won / all : 0;
+  };
+  const lead = gain(true) - gain(false);
+  return Math.abs(lead) < 0.03 ? null : lead > 0 ? 'attacker' : 'defender';
+}
+
 /** Every ten days: wars that lead nowhere end at the table. */
 export function talks(sim: Sim): void {
   const { state, totals, rng } = sim;
@@ -279,19 +319,35 @@ export function talks(sim: Sim): void {
     const rising = war.goals.find((g) => g.kind === 'free');
     // The rebels are beaten, and only those who came to help them fight on.
     const crushed = rising !== undefined && memberOf(war, rising.by)?.beaten === true;
-    if (quiet > (grim ? 3 : 0.9) && rng.chance(0.12 + 0.2 * (a.tired + d.tired))) {
-      endWar(sim, war, crushed ? 'defender' : null, false);
+    // Enemies who cannot get at each other do not wait as long.
+    const apart = !grim && quiet > APART_YEARS && !touching(sim, war);
+    if ((apart || quiet > (grim ? 3 : 0.9)) && rng.chance((apart ? 0.3 : 0.12) + 0.2 * (a.tired + d.tired))) {
+      endWar(sim, war, crushed ? 'defender' : grim || rising ? null : ahead(sim, war), false);
       continue;
     }
     if (grim) continue;
+    // A small war for a strip of land ends as soon as the strip is taken, or when it clearly cannot be.
+    const limited = war.goals.every((g) => g.kind === 'border');
+    if (limited) {
+      const wanted = war.goals.flatMap((g) => g.states);
+      const got = wanted.filter((s) => memberOf(war, sim.holder(s))?.attacker).length / Math.max(1, wanted.length);
+      if (got === 1 && years > 0.12 && rng.chance(0.15 + 0.4 * d.tired)) {
+        endWar(sim, war, 'attacker', false);
+        continue;
+      }
+      if (got < 0.5 && years > 0.7 && rng.chance(0.12 + 0.3 * a.tired)) {
+        endWar(sim, war, 'defender', false);
+        continue;
+      }
+    }
     // The side that is clearly losing asks for terms while it still has something to offer. Rebels do not give in to a
-    // bigger army alone: it has to take their land first.
-    const muscle = rising ? 0 : 1;
+    // bigger army alone: it has to take their land first. Nor does a large nation count on its size in a small war.
+    const muscle = rising || limited ? 0 : 1;
     const [losing, winning] = d.lost - a.lost + muscle * 0.25 * Math.log(a.might / d.might) > 0 ? [d, a] : [a, d];
     const lead = losing.lost - winning.lost + muscle * 0.2 * Math.log(winning.might / losing.might);
     // A government cannot talk its way out of a rising: it has to put it down.
     if (rising && !crushed && winning === d) continue;
-    const modest = war.goals.every((g) => g.kind === 'claim' || g.kind === 'free');
+    const modest = war.goals.every((g) => g.kind === 'claim' || g.kind === 'free' || g.kind === 'border' || g.kind === 'liberate');
     const hope = lead > 0.3 && years > 0.3 ? (modest ? 0.12 : 0.008) + 0.1 * winning.tired : 0;
     const worn = years > 1.5 && a.tired + d.tired > 0.7 ? 0.05 : 0;
     if (rng.chance(hope + worn)) endWar(sim, war, winning === a ? 'attacker' : 'defender', false);

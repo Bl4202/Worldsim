@@ -36,13 +36,19 @@ export interface Training {
 }
 
 /** What a nation fights for. */
-export type GoalKind = 'claim' | 'conquer' | 'puppet' | 'topple' | 'free' | 'civil';
+/**
+ * Claims are for land of its own people, borders for a small piece of a neighbour's land in a short war, liberation for
+ * peoples under foreign rule, and humbling for a rival that has grown too dangerous.
+ */
+export type GoalKind = 'claim' | 'border' | 'conquer' | 'liberate' | 'humble' | 'puppet' | 'topple' | 'free' | 'civil';
 export interface Goal {
   kind: GoalKind;
   by: number;
   target: number;
-  /** The states it wants, for claims and conquests. */
+  /** The states it is about: what it wants for itself, or wants to see free. */
   states: number[];
+  /** Why now, in words that follow the goal. */
+  why?: string;
 }
 
 export interface Nation {
@@ -175,6 +181,17 @@ export interface Pact {
   until: number;
 }
 
+/** What a beaten nation signed: to pay part of what its factories make, or to keep only a small army. */
+export type TreatyKind = 'reparations' | 'disarmed';
+export interface Treaty {
+  kind: TreatyKind;
+  from: number;
+  to: number;
+  until: number;
+  /** The part of its civilian factories that works for the winner. */
+  share: number;
+}
+
 export type EventKind = 'war' | 'peace' | 'surrender' | 'battle' | 'alliance' | 'politics' | 'rebellion' | 'diplomacy' | 'birth' | 'death';
 export interface HistoryEntry {
   id: number;
@@ -223,6 +240,7 @@ export interface SimState {
   wars: War[];
   factions: Faction[];
   pacts: Pact[];
+  treaties: Treaty[];
   /** What nations remember of each other, from -100 to 100: `size` numbers per nation. */
   memory: Float32Array<ArrayBuffer>;
   size: number;
@@ -383,6 +401,10 @@ export class Sim {
 
   pact(kind: PactKind, a: number, b: number): Pact | undefined {
     return this.state.pacts.find((p) => p.kind === kind && ((p.a === a && p.b === b) || (kind !== 'guarantee' && p.a === b && p.b === a)));
+  }
+
+  treaty(kind: TreatyKind, from: number): Treaty | undefined {
+    return this.state.treaties.find((t) => t.kind === kind && t.from === from);
   }
 
   record(kind: EventKind, weight: number, text: string, nations: number[] = [], state = -1): void {

@@ -1,10 +1,10 @@
-import { IDEOLOGY_INFO } from '../../content/ideologies.ts';
+import { IDEOLOGY_INFO, LIBERAL } from '../../content/ideologies.ts';
 import { distanceKm } from '../map.ts';
-import { type Goal, NONE, type Nation, type Sim, type War } from '../world.ts';
-import { agree, leaveFaction, opinion, release, subdue, subjectsOf } from './diplomacy.ts';
+import { type Goal, type Member, NONE, type Nation, type Sim, type War } from '../world.ts';
+import { agree, leaveFaction, opinion, release, sign, subdue, subjectsOf } from './diplomacy.ts';
 import { halt } from './movement.ts';
 import { bigNation, leaderTitle, takeOver } from './politics.ts';
-import { revive } from './unrest.ts';
+import { farCorner, revive, split } from './unrest.ts';
 import { enemiesOf, occupy, sameSide } from './war.ts';
 
 const TRUCE_YEARS = 5;
@@ -19,8 +19,8 @@ const names = (list: string[]) => (list.length < 2 ? list.join('') : `${list.sli
 const some = (list: string[]) => (list.length > 3 ? `${list.slice(0, 2).join(', ')} and ${list.length - 2} other states` : names(list));
 
 /**
- * Ends a war. With `total`, the winners decide what happens to the beaten; otherwise they get only what they went to
- * war for and hold. Without a winner, everything stays as it was.
+ * Ends a war. The winners decide what happens to those who surrendered, which is everyone with `total`. From the rest they
+ * get only what they hold and went to war for. Without a winner, everything stays as it was.
  */
 export function endWar(sim: Sim, war: War, winner: 'attacker' | 'defender' | null, total: boolean): void {
   const { state } = sim;
@@ -36,7 +36,7 @@ export function endWar(sim: Sim, war: War, winner: 'attacker' | 'defender' | nul
 
   if (inner) settleCivilWar(sim, inner, winner, terms);
   else if (breakaway) settleRising(sim, breakaway, winner === 'defender', terms);
-  else if (winner !== null) settle(sim, war, winners, losers.map((m) => m.nation), total, terms);
+  else if (winner !== null) settle(sim, war, winners, losers, total, terms);
 
   for (const a of war.members) {
     for (const b of war.members) if (a.attacker && !b.attacker) agree(sim, 'truce', a.nation, b.nation, TRUCE_YEARS);
@@ -55,7 +55,7 @@ export function endWar(sim: Sim, war: War, winner: 'attacker' | 'defender' | nul
   const lasted = weeks < 2 ? 'a few days' : weeks < 9 ? `${weeks} weeks` : months < 20 ? `${months} months` : `${years} years`;
   const end = winner === null ? 'ends without a winner' : `ends in victory for ${sim.nation(winner === 'attacker' ? war.attacker : war.defender).name}`;
   const big = war.members.length > 4 || war.members.some((m) => bigNation(sim, sim.nation(m.nation)));
-  sim.record('peace', big ? 2 : 1, `The ${war.name} ${end} after ${lasted} and ${countPeople(deaths)} deaths.${terms.length > 0 ? ` ${terms.slice(0, 4).join(' ')}` : ''}`,
+  sim.record('peace', big ? 2 : 1, `The ${war.name} ${end} after ${lasted} and ${countPeople(deaths)} deaths.${terms.length > 0 ? ` ${terms.slice(0, 5).join(' ')}` : ''}`,
     [war.attacker, war.defender, ...war.members.map((m) => m.nation).filter((n) => n !== war.attacker && n !== war.defender)]);
 }
 
@@ -101,48 +101,67 @@ function settleRising(sim: Sim, goal: Goal, crushed: boolean, terms: string[]): 
   terms.push(`${old.name} rules the land again.`);
 }
 
-/** The peace conference: each winner spends what it earned in the war on land, subjects or new governments. */
-function settle(sim: Sim, war: War, winners: { nation: number; score: number }[], losers: number[], total: boolean, terms: string[]): void {
-  const { state, map } = sim;
+/** Years that a beaten nation pays, and keeps only a small army. */
+const [PAY_YEARS, SMALL_ARMY_YEARS] = [8, 10];
+/** The part of its factories that a beaten nation works for the winner, and one that only gave in. */
+const [FULL_PAY, SMALL_PAY] = [0.25, 0.12];
+
+/**
+ * The peace conference. Whoever surrendered has to take what comes; from the others the winners get only what they hold,
+ * and what they went to war for. Each winner spends what it earned on land, and the first of them decides about the rest.
+ */
+function settle(sim: Sim, war: War, winners: Member[], losing: Member[], total: boolean, terms: string[]): void {
+  const { state, map, rng } = sim;
+  const losers = losing.map((m) => m.nation);
+  const crushed = new Set(losing.filter((m) => total || m.beaten).map((m) => m.nation));
+  const defending = winners[0]?.attacker === false;
+  const held = (s: number) => winners.some((w) => w.nation === sim.holder(s));
   const land = losers.flatMap((n) => sim.statesOf[n]);
-  const free = new Set(land);
-  const worth = land.reduce((sum, s) => sum + stateValue(sim, s), 0);
+  /** The land that can change hands. */
+  const free = new Set(land.filter((s) => crushed.has(state.owner[s]) || held(s)));
+  const worth = [...free].reduce((sum, s) => sum + stateValue(sim, s), 0);
   const score = winners.reduce((sum, w) => sum + w.score + 1, 0);
-  const held = (s: number) => losers.includes(state.owner[s]) && winners.some((w) => w.nation === sim.holder(s));
   const taken = new Map<number, number[]>();
   const give = (s: number, to: number) => {
     free.delete(s);
     sim.nation(to).menace += (state.home[s] === to ? 0.1 : 1) * 0.012 * stateValue(sim, s) ** 0.8;
-    const from = state.owner[s];
-    sim.remember(from, to, -6);
+    sim.remember(state.owner[s], to, -6);
     sim.setOwner(s, to);
     taken.set(to, [...(taken.get(to) ?? []), s]);
   };
   // Everyone gets back the land where its own people live.
-  for (const s of land) {
-    const home = state.home[s];
-    if (winners.some((w) => w.nation === home) && (total || held(s))) give(s, home);
-  }
+  for (const s of land) if (free.has(s) && winners.some((w) => w.nation === state.home[s])) give(s, state.home[s]);
   // Then what the war was about.
   for (const g of war.goals) {
-    if (!winners.some((w) => w.nation === g.by)) continue;
     const loser = sim.nation(g.target);
-    if (g.kind === 'claim' || g.kind === 'conquer') {
-      for (const s of g.states) if (free.has(s) && (total || held(s))) give(s, g.by);
-    } else if (loser.alive && losers.includes(loser.id) && total) {
-      if (g.kind === 'puppet' && loser.overlord === NONE) makeSubject(sim, g.by, loser, terms);
+    if (!winners.some((w) => w.nation === g.by) || !losers.includes(loser.id)) continue;
+    if (g.kind === 'claim' || g.kind === 'conquer' || g.kind === 'border') {
+      for (const s of g.states) if (free.has(s)) give(s, g.by);
+    } else if (g.kind === 'liberate') {
+      const states = g.states.filter((s) => state.owner[s] === loser.id);
+      for (const s of states) free.delete(s);
+      letGo(sim, loser, states, g.by, terms);
+    } else if (loser.overlord === NONE && sim.statesOf[loser.id].length > 0) {
+      const broken = crushed.has(loser.id) || lostShare(sim, loser, held) > 0.3;
+      if (g.kind === 'puppet' && broken) makeSubject(sim, g.by, loser, terms);
       else if (g.kind === 'topple') topple(sim, g.by, loser, terms);
+      else {
+        pay(sim, loser, g.by, crushed.has(loser.id), terms);
+        disarm(sim, loser, g.by, terms);
+      }
     }
   }
-  if (total) {
-    for (const w of winners.sort((a, b) => b.score - a.score || a.nation - b.nation)) {
+  // A short war for a strip of land or for someone's freedom asks for nothing more, unless the enemy has collapsed.
+  const greedy = crushed.size > 0 || !war.goals.every((g) => g.kind === 'border' || g.kind === 'liberate' || g.kind === 'humble');
+  const order = winners.filter((w) => sim.nation(w.nation).overlord === NONE).sort((a, b) => b.score - a.score || a.nation - b.nation);
+  if (greedy) {
+    for (const w of order) {
       const us = sim.nation(w.nation);
-      if (us.overlord !== NONE) continue;
-      const { greed } = IDEOLOGY_INFO[us.ideology];
       let size = 0;
       for (const s of sim.statesOf[us.id]) size += stateValue(sim, s);
-      // Even the greediest cannot swallow more than it can digest.
-      let budget = Math.min(((w.score + 1) / score) * worth * (0.12 + 0.88 * greed), 10 + 0.5 * size) - (taken.get(us.id) ?? []).reduce((sum, s) => sum + 0.5 * stateValue(sim, s), 0);
+      // Even the greediest cannot swallow more than it can digest, and those who were attacked mostly want their peace.
+      const appetite = (0.12 + 0.88 * IDEOLOGY_INFO[us.ideology].greed) * (defending ? 0.6 : 1);
+      let budget = Math.min(((w.score + 1) / score) * worth * appetite, 10 + 0.5 * size) - (taken.get(us.id) ?? []).reduce((sum, s) => sum + 0.5 * stateValue(sim, s), 0);
       for (;;) {
         let best = -1;
         let most = 0;
@@ -160,34 +179,102 @@ function settle(sim: Sim, war: War, winners: { nation: number; score: number }[]
         budget -= stateValue(sim, best);
         give(best, us.id);
       }
-      // The leader of the winners decides what becomes of the rest.
-      for (const id of losers) {
-        const loser = sim.nation(id);
-        if (!loser.alive || loser.overlord !== NONE || sim.statesOf[id].length === 0) continue;
-        const rest = sim.statesOf[id].reduce((sum, s) => sum + stateValue(sim, s), 0);
-        if (budget < rest * 0.35 || opinion(sim, us.id, id) > 20) continue;
-        if (IDEOLOGY_INFO[us.ideology].puppets && sim.totals.people[us.id] > 1.5 * sim.totals.people[id]) {
-          makeSubject(sim, us.id, loser, terms);
-          budget -= rest * 0.35;
-        } else if (loser.ideology !== us.ideology) {
-          topple(sim, us.id, loser, terms);
-          budget -= rest * 0.15;
-        }
-      }
-    }
-    // Peoples without a nation of their own may get one back.
-    const lost = new Map<number, number[]>();
-    for (const s of free) {
-      const home = state.home[s];
-      if (home !== state.owner[s] && !sim.nation(home).alive && sim.nation(home).rebelOf === NONE) lost.set(home, [...(lost.get(home) ?? []), s]);
-    }
-    for (const [home, states] of lost) {
-      revive(sim, home, states, sim.nation(winners[0].nation).ideology);
-      terms.push(`${sim.nation(home).name} is a nation again.`);
     }
   }
+  // The first of the winners decides what becomes of the rest.
+  const [first] = order;
+  if (first) {
+    const us = sim.nation(first.nation);
+    for (const id of losers) {
+      const loser = sim.nation(id);
+      if (!loser.alive || loser.overlord !== NONE || sim.statesOf[id].length === 0 || opinion(sim, us.id, id) > 20) continue;
+      if (crushed.has(id)) dictate(sim, us, loser, defending, terms);
+      else if (rng.chance(defending ? 0.6 : greedy ? 0.25 : 0)) pay(sim, loser, us.id, false, terms);
+    }
+  }
+  // Peoples without a nation of their own get one back from those who surrendered.
+  const lost = [...free].filter((s) => crushed.has(state.owner[s]) && state.home[s] !== state.owner[s] && !sim.nation(state.home[s]).alive);
+  if (lost.length > 0 && first) letGo(sim, null, lost, first.nation, terms);
+
   for (const [to, states] of taken) terms.unshift(`${sim.nation(to).name} takes ${some(states.map((s) => sim.world.states[s].name))}.`);
   for (const id of losers) if (sim.nation(id).alive && sim.statesOf[id].length === 0) die(sim, sim.nation(id), winners[0].nation);
+}
+
+/** The part of its victory points that a nation has lost, by who holds its states. */
+function lostShare(sim: Sim, n: Nation, held: (s: number) => boolean): number {
+  let [lost, all] = [0, 0];
+  for (const s of sim.statesOf[n.id]) {
+    const { points } = sim.map.states[s];
+    all += points;
+    if (held(s)) lost += points;
+  }
+  return all > 0 ? lost / all : 0;
+}
+
+/** What happens to a nation that surrendered and keeps some of its land: a master, a new government, or only a bill. */
+function dictate(sim: Sim, us: Nation, loser: Nation, defending: boolean, terms: string[]): void {
+  const { rng, totals } = sim;
+  const { greed, puppets } = IDEOLOGY_INFO[us.ideology];
+  if (puppets && totals.people[us.id] > 1.5 * totals.people[loser.id] && rng.chance((defending ? 0.3 : 0.25) + 0.3 * greed)) {
+    makeSubject(sim, us.id, loser, terms);
+    return;
+  }
+  if (loser.ideology !== us.ideology && rng.chance(0.35)) topple(sim, us.id, loser, terms);
+  // Its foreign lands and subjects may go free, while its own government stays.
+  if (rng.chance(us.ideology === LIBERAL ? 0.75 : 0.35)) breakUp(sim, loser, us.id, terms);
+  if (rng.chance(defending ? 0.85 : 0.4)) pay(sim, loser, us.id, true, terms);
+  if (rng.chance(defending ? 0.5 : 0.25)) disarm(sim, loser, us.id, terms);
+}
+
+function pay(sim: Sim, loser: Nation, to: number, full: boolean, terms: string[]): void {
+  if (loser.overlord !== NONE || sim.treaty('reparations', loser.id)?.to === to) return;
+  sign(sim, 'reparations', loser.id, to, PAY_YEARS, full ? FULL_PAY : SMALL_PAY);
+  terms.push(`${loser.name} pays reparations to ${sim.nation(to).name} for ${PAY_YEARS} years.`);
+}
+
+function disarm(sim: Sim, loser: Nation, to: number, terms: string[]): void {
+  if (loser.overlord !== NONE || sim.treaty('disarmed', loser.id)?.to === to) return;
+  sign(sim, 'disarmed', loser.id, to, SMALL_ARMY_YEARS);
+  terms.push(`${loser.name} may keep only a small army for ${SMALL_ARMY_YEARS} years.`);
+}
+
+/** A beaten nation loses its hold over others: its subjects, the foreign peoples in its land, or a far corner of a large one. */
+function breakUp(sim: Sim, loser: Nation, by: number, terms: string[]): void {
+  const { state } = sim;
+  for (const s of subjectsOf(sim, loser.id)) release(sim, s.id, `${s.name} is free from ${loser.name}.`);
+  const foreign = sim.statesOf[loser.id].filter((s) => state.home[s] !== loser.id);
+  if (foreign.length > 0) letGo(sim, loser, foreign, by, terms);
+  else if (sim.statesOf[loser.id].length >= 9 && sim.rng.chance(0.5)) {
+    const region = farCorner(sim, loser, Math.round(0.25 * sim.statesOf[loser.id].length));
+    if (region.length === 0) return;
+    const n = split(sim, loser, region, sim.nation(by).ideology);
+    terms.push(`${n.name} breaks away from ${loser.name} as a nation of its own.`);
+  }
+}
+
+/** Foreign peoples go free: land goes back to the nation it was taken from, and nations that were wiped out return. */
+function letGo(sim: Sim, from: Nation | null, states: number[], by: number, terms: string[]): void {
+  const { state } = sim;
+  const homes = new Map<number, number[]>();
+  for (const s of states) if (state.home[s] !== state.owner[s] && state.home[s] !== NONE) homes.set(state.home[s], [...(homes.get(state.home[s]) ?? []), s]);
+  const us = sim.nation(by);
+  for (const [home, list] of homes) {
+    const n = sim.nation(home);
+    if (n.alive) {
+      for (const s of list) sim.setOwner(s, home);
+      sim.remember(home, by, 30);
+      terms.push(`${n.name} gets back ${some(list.map((s) => sim.world.states[s].name))}.`);
+      continue;
+    }
+    if (n.rebelOf !== NONE) continue;
+    revive(sim, home, list, us.ideology);
+    sim.remember(home, by, 50);
+    // Some liberators stay on as masters.
+    const guarded = us.overlord === NONE && IDEOLOGY_INFO[us.ideology].puppets && sim.rng.chance(0.4);
+    if (guarded) subdue(sim, by, home);
+    terms.push(`${n.name} is a nation again${guarded ? `, as a subject of ${us.name}` : ''}.`);
+  }
+  if (from) sim.remember(from.id, by, -15);
 }
 
 function makeSubject(sim: Sim, by: number, loser: Nation, terms: string[]): void {

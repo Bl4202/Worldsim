@@ -1,6 +1,7 @@
 import { DIVISIONS, INFANTRY, MILITIA } from '../../content/forces.ts';
 import { IDEOLOGY_INFO, SYMPATHY } from '../../content/ideologies.ts';
 import { freshColor } from '../../mapbuild/nationColors.ts';
+import { distanceKm } from '../map.ts';
 import { type Nation, NONE, type Sim } from '../world.ts';
 import { agree, release } from './diplomacy.ts';
 import { muster } from './economy.ts';
@@ -11,7 +12,7 @@ import { declareWar } from './war.ts';
 /** Years until people feel at home in a nation that took their land. */
 const NEW_HOME_YEARS = 28;
 /** What rebels can put up next to the army they rise against, in a civil war and for freedom; and a government next to the rebels. */
-const [CIVIL_ARMY, FREEDOM_ARMY, LOYAL_ARMY] = [1, 0.8, 0.9];
+const [CIVIL_ARMY, FREEDOM_ARMY, LOYAL_ARMY] = [1.02, 0.58, 0.9];
 /** The part of the people that can take up arms at once. */
 const RISING = 0.05;
 
@@ -188,10 +189,33 @@ export function unrestMonth(sim: Sim, days: number): void {
   }
 }
 
+/** A region of up to `size` states around a city far from the capital, or nothing where there is none. */
+export function farCorner(sim: Sim, n: Nation, size: number): number[] {
+  const { map, state } = sim;
+  const capital = sim.capitalState(n);
+  const seeds = sim.statesOf[n.id].filter((s) => s !== capital && map.states[s].points > 0);
+  if (seeds.length === 0 || size < 1) return [];
+  const km = (s: number) => distanceKm(map.vec, map.radiusKm, map.states[s].key, map.states[capital].key);
+  const region = [seeds.reduce((a, b) => (km(b) > km(a) ? b : a))];
+  for (const s of region) for (const t of map.states[s].neighbors) if (region.length < size && t !== capital && state.owner[t] === n.id && !region.includes(t)) region.push(t);
+  return region;
+}
+
+/** Makes a region a nation of its own, named after its largest state. */
+export function split(sim: Sim, n: Nation, region: number[], ideology: number): Nation {
+  const { state, world } = sim;
+  const place = region.reduce((a, b) => (sim.map.states[b].points > sim.map.states[a].points ? b : a));
+  const fresh = found(sim, world.states[place].name, IDEOLOGY_INFO[ideology].government, ideology, region, n, NONE);
+  for (const s of region) state.home[s] = fresh.id;
+  secede(sim, fresh, region);
+  rise(sim, fresh, region, 1);
+  sim.count();
+  return fresh;
+}
+
 function rebel(sim: Sim, n: Nation, region: number[], foreign: boolean): void {
-  const { state, world, rng } = sim;
+  const { state, rng } = sim;
   const home = sim.nation(state.home[region[0]]);
-  let rebels: Nation;
   if (foreign && home.alive) {
     // Its old nation is still there: the land goes over to it, if that nation dares to take it.
     if (home.beaten || home.overlord === n.id || sim.fighting(home.id) || sim.pact('truce', home.id, n.id) || sim.might(home.id) < 0.5 * sim.might(n.id)) return;
@@ -199,13 +223,7 @@ function rebel(sim: Sim, n: Nation, region: number[], foreign: boolean): void {
     return;
   }
   const ideology = rng.pick([0, 1, 2, 3].filter((i) => i !== n.ideology));
-  if (foreign && home.rebelOf === NONE) rebels = revive(sim, home.id, region, ideology);
-  else {
-    const place = region.reduce((a, b) => (sim.map.states[b].points > sim.map.states[a].points ? b : a));
-    rebels = found(sim, world.states[place].name, IDEOLOGY_INFO[ideology].government, ideology, region, n, NONE);
-    for (const s of region) state.home[s] = rebels.id;
-    secede(sim, rebels, region);
-  }
+  const rebels = foreign && home.rebelOf === NONE ? revive(sim, home.id, region, ideology) : split(sim, n, region, ideology);
   rise(sim, rebels, region, Math.max(1, FREEDOM_ARMY * worth(sim, n.id)));
   // Soldiers of the old nation who stand there have to leave.
   for (const d of sim.army(n.id)) {

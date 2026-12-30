@@ -2,6 +2,7 @@ import { DIVISIONS } from '../content/forces.ts';
 import { CONSCRIPTION, ECONOMY, LAW_COST } from '../content/laws.ts';
 import { BUILDING_WORK } from './systems/economy.ts';
 import { agree, foundFaction, joinFaction, leaveFaction } from './systems/diplomacy.ts';
+import { coup } from './systems/coup.ts';
 import { halt, sendTo } from './systems/movement.ts';
 import { declareWar } from './systems/war.ts';
 import { endWar } from './systems/peace.ts';
@@ -22,7 +23,8 @@ export type Command =
   | { type: 'pact'; kind: PactKind; a: number; b: number; years: number }
   | { type: 'foundFaction'; nation: number; name: string; partner: number }
   | { type: 'joinFaction'; nation: number; faction: number }
-  | { type: 'leaveFaction'; nation: number };
+  | { type: 'leaveFaction'; nation: number }
+  | { type: 'coup'; nation: number; on: number };
 
 /** Runs a command if the rules allow it. */
 export function execute(sim: Sim, c: Command): boolean {
@@ -87,5 +89,7 @@ export function execute(sim: Sim, c: Command): boolean {
       return joinFaction(sim, c.nation, c.faction);
     case 'leaveFaction':
       return leaveFaction(sim, c.nation);
+    case 'coup':
+      return coup(sim, c.nation, c.on);
   }
 }

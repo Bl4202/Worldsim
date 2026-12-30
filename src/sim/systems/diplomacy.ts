@@ -1,5 +1,5 @@
 import { SYMPATHY } from '../../content/ideologies.ts';
-import { type Faction, type Nation, NONE, type PactKind, type Sim } from '../world.ts';
+import { type Faction, type Nation, NONE, type PactKind, type Sim, type TreatyKind } from '../world.ts';
 import { traitSum } from './economy.ts';
 
 /** What one nation thinks of another, from about -200 to 200, with the reasons. */
@@ -32,6 +32,8 @@ export function fade(sim: Sim, days: number): void {
   const keep = 0.9993 ** days;
   for (let i = 0; i < state.memory.length; i++) state.memory[i] *= keep;
   state.pacts = state.pacts.filter((p) => p.until > state.day && sim.nation(p.a).alive && sim.nation(p.b).alive);
+  // Nobody honours a treaty with an enemy.
+  state.treaties = state.treaties.filter((t) => t.until > state.day && sim.nation(t.from).alive && sim.nation(t.to).alive && !sim.atWar(t.from, t.to));
   state.tension = Math.max(0, state.tension * (1 - 0.00055 * days) - 0.0015 * days);
 }
 
@@ -121,6 +123,14 @@ export function leaveFaction(sim: Sim, nation: number, silent = false): boolean 
   for (const s of subjectsOf(sim, nation)) quit(sim, s);
   quit(sim, n);
   return true;
+}
+
+/** A beaten nation signs. A new treaty of the same kind takes the place of the old one. */
+export function sign(sim: Sim, kind: TreatyKind, from: number, to: number, years: number, share = 0): void {
+  if (from === to) return;
+  sim.state.treaties = sim.state.treaties.filter((t) => t.kind !== kind || t.from !== from);
+  sim.state.treaties.push({ kind, from, to, until: sim.state.day + Math.round(years * sim.state.yearLength), share });
+  sim.remember(from, to, -12);
 }
 
 /** Makes one nation the subject of another. */

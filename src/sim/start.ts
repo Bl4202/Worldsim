@@ -55,7 +55,7 @@ export function newGame(world: GameWorld, economy: Economy, options: GameOptions
     controller: Uint16Array.from({ length: world.provinces.land }, (_, p) => owner[world.provinces.state[p]]),
     population: economy.population.slice(), startPopulation: economy.population.slice(), civilian: economy.civilian.slice(), military: economy.military.slice(),
     dockyards: economy.dockyards.slice(), infrastructure: economy.infrastructure.slice(), slots: economy.slots.slice(), damage: new Float32Array(states.length),
-    resources: economy.resources.slice(), divisions: new Map(), battles: [], wars: [], factions: [], pacts: [], memory, size, tension: 4, nextId: 1, log: [],
+    resources: economy.resources.slice(), divisions: new Map(), battles: [], wars: [], factions: [], pacts: [], treaties: [], memory, size, tension: 4, nextId: 1, log: [],
   };
   const sim = new Sim(world, economy, state);
   for (const n of sim.living()) equip(sim, n, new Rng(`${n.name} army`));

@@ -85,6 +85,13 @@ export function economy(sim: Sim, days: number): void {
   const { state, totals } = sim;
   const free = new Float32Array(state.nations.length);
   for (const n of sim.living()) free[n.id] = freeFactories(sim, n);
+  // Reparations: some of the factories of the beaten work for the winners.
+  for (const t of state.treaties) {
+    if (t.kind !== 'reparations' || !sim.nation(t.from).alive || !sim.nation(t.to).alive || sim.atWar(t.from, t.to)) continue;
+    const paid = Math.min(free[t.from], t.share * totals.civilian[t.from]);
+    free[t.from] -= paid;
+    free[t.to] += paid;
+  }
   const materials = trade(sim, free);
   for (const n of sim.living()) {
     build(sim, n, free[n.id] * BUILD_PER_DAY * days * (1 + traitSum(n, 'building')), days);

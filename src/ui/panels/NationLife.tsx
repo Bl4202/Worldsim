@@ -20,12 +20,14 @@ const useNation = (id: number): NationReport | undefined => useApp((s) => s.live
 /** What presses a nation most: wars, defeat, a master, an alliance. */
 export function Situation({ id }: { id: number }) {
   const live = useApp((s) => s.live);
+  const calendar = useApp((s) => s.calendar)!;
   const n = live?.nations[id];
   if (!live || !n) return null;
   const faction = live.factions.find((f) => f.id === n.faction);
   const subjects = live.nations.filter((o) => o.alive && o.overlord === id);
   const wars = warsOf(id, live);
-  if (!faction && subjects.length === 0 && wars.length === 0 && n.overlord === NONE) return null;
+  const treaties = live.treaties.filter((t) => t.from === id || (t.to === id && t.kind === 'reparations'));
+  if (!faction && subjects.length === 0 && wars.length === 0 && treaties.length === 0 && n.overlord === NONE) return null;
   return (
     <div className="situation">
       {n.beaten && <p className="alarm"><Icon name="surrender" size={14} />Has surrendered and waits for peace</p>}
@@ -35,6 +37,10 @@ export function Situation({ id }: { id: number }) {
         <p><i className="dot" style={{ background: allianceColor(faction.color) }} />{faction.leader === id ? 'Leads' : 'Member of'} the {faction.name}
           <button type="button" className="link" onClick={() => setApp({ side: 'wars' })}>{faction.members.length} members</button></p>
       )}
+      {treaties.map((t) => (
+        <p key={`${t.kind}${t.from}`}><Icon name={t.kind === 'reparations' ? 'wealth' : 'army'} size={14} />
+          <span style={{ flex: 1 }}>{t.kind === 'disarmed' ? 'May keep only a small army' : t.from === id ? <>Pays reparations to <NationLink nation={t.to} flag={false} /></> : <>Gets reparations from <NationLink nation={t.from} flag={false} /></>} until {calendar.format(t.until)}</span></p>
+      ))}
       {subjects.length > 0 && <p><Icon name="crown" size={14} />Rules over {subjects.length === 1 ? <NationLink nation={subjects[0].id} /> : `${subjects.length} subjects`}</p>}
       {wars.map((w) => <WarCard key={w.id} war={w} />)}
     </div>
@@ -103,7 +109,7 @@ export function ArmyGroup({ id }: { id: number }) {
 }
 
 const PLOTS: Record<Goal['kind'], string> = {
-  claim: 'Claims land that belongs to', conquer: 'Prepares to conquer', puppet: 'Wants to rule over', topple: 'Wants to bring down the government of', free: 'Wants to be free of', civil: 'Wants to rule',
+  claim: 'Claims land that belongs to', border: 'Demands a strip of land from', liberate: 'Wants to free the peoples under', humble: 'Wants to humble', conquer: 'Prepares to conquer', puppet: 'Wants to rule over', topple: 'Wants to bring down the government of', free: 'Wants to be free of', civil: 'Wants to rule',
 };
 
 export function DiplomacyGroup({ id }: { id: number }) {
@@ -117,7 +123,7 @@ export function DiplomacyGroup({ id }: { id: number }) {
   const guards = live.pacts.filter((p) => p.kind === 'guarantee' && p.b === id).map((p) => p.a);
   return (
     <Group title="Diplomacy">
-      {n.plot && <p className="plot"><Icon name="war" size={14} /><span>{PLOTS[n.plot.goal.kind]} <NationLink nation={n.plot.goal.target} flag={false} /></span></p>}
+      {n.plot && <p className="plot"><Icon name="war" size={14} /><span>{PLOTS[n.plot.goal.kind]} <NationLink nation={n.plot.goal.target} flag={false} />{n.plot.goal.why && ` ${n.plot.goal.why}`}</span></p>}
       {guards.length > 0 && <p className="plot"><Icon name="alliance" size={14} /><span>Protected by {guards.slice(0, 3).map((g, i) => <span key={g}>{i > 0 && ', '}<NationLink nation={g} flag={false} /></span>)}{guards.length > 3 && ` and ${guards.length - 3} more`}</span></p>}
       <div className="opinions">
         <Opinions title="Likes best" list={friends} none="Nobody yet" />

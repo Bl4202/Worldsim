@@ -44,9 +44,16 @@ function findWay(sim: Sim, d: Division, to: number, sea: boolean): number[] | nu
   };
   if (zones[from] > 0 && (goalOpen ? zones[to] === zones[from] : near(to, zones[from]))) return paths.route(from, to, state.controller, open);
   if (!sea) return null;
-  // March to a port, sail, and march on from another port.
-  const out = port(sim, ports[zones[from]], from, to);
-  const back = goalOpen ? port(sim, ports[zones[to]], to, from) : map.coastal[to] ? to : NONE;
+  // March to a port, sail, and march on from another port on the same sea.
+  let [out, back]: number[] = [NONE, NONE];
+  let least = Infinity;
+  const { water } = paths;
+  const shores = goalOpen ? ports[zones[to]] ?? [] : map.coastal[to] ? [to] : [];
+  for (const sea of new Set(shores.map((p) => water[p]))) {
+    const [a, there] = port(sim, ports[zones[from]], from, to, water, sea);
+    const [b, here] = port(sim, shores, to, from, water, sea);
+    if (there + here < least) [out, back, least] = [a, b, there + here];
+  }
   if (out === NONE || back === NONE) return null;
   const voyage = paths.sail(zoneBeside(sim, out), zoneBeside(sim, back));
   const before = paths.route(from, out, state.controller, open);
@@ -54,16 +61,17 @@ function findWay(sim: Sim, d: Division, to: number, sea: boolean): number[] | nu
   return voyage && before && after && [...before, ...voyage, back, ...after];
 }
 
-/** The best port for someone who is in one province and has to do with another one overseas. */
-function port({ map: { vec } }: Sim, ports: number[] | undefined, near: number, far: number): number {
+/** The best port on one sea for someone who is in one province and has to do with another one overseas, and what it costs. */
+function port({ map: { vec } }: Sim, ports: number[] | undefined, near: number, far: number, water: Uint16Array, sea: number): [number, number] {
   let best: number = NONE;
   let least = Infinity;
   for (const p of ports ?? []) {
+    if (water[p] !== sea) continue;
     // The way over land takes much longer than the voyage.
     const cost = SEA_SPEED * chord(vec, p, near) + chord(vec, p, far);
     if (cost < least) [best, least] = [p, cost];
   }
-  return best;
+  return [best, least];
 }
 
 function zoneBeside({ map }: Sim, province: number): number {

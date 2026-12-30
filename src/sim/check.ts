@@ -67,6 +67,7 @@ export function* problems(sim: Sim): Iterable<string> {
     if (d.battle >= 0 && !battles.has(d.battle)) yield `division ${d.id} is in a battle that is over`;
   }
   for (let i = 0; i < state.memory.length; i++) if (!(state.memory[i] >= -100 && state.memory[i] <= 100)) yield `memory ${i} is ${state.memory[i]}`;
+  for (const t of state.treaties) if (t.from === t.to || !(t.share >= 0 && t.share <= 0.5)) yield `a treaty of ${t.kind} binds ${t.from} to ${t.to} with ${t.share}`;
   if (bad(state.tension, 0, 100)) yield `tension is ${state.tension}`;
 }
 
@@ -83,6 +84,6 @@ export function fingerprint(sim: Sim): string {
   for (const list of [state.owner, state.home, state.controller, state.loyalty, state.population, state.civilian, state.military, state.memory]) for (const v of list) add(v);
   for (const d of state.divisions.values()) for (const v of [d.id, d.nation, d.province, d.org, d.strength, d.supply, d.arrives]) add(v);
   for (const n of state.nations) for (const v of [n.ideology, n.stability, n.power, n.fleet, n.tech, n.deaths, ...n.stock, ...n.support]) add(v);
-  for (const v of [state.day, state.hour, state.tension, state.nextId, state.log.length, ...sim.rng.save()]) add(v);
+  for (const v of [state.day, state.hour, state.tension, state.nextId, state.log.length, state.treaties.length, ...sim.rng.save()]) add(v);
   return (h >>> 0).toString(16).padStart(8, '0');
 }

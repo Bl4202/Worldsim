@@ -2,7 +2,7 @@ import { DIVISIONS } from '../content/forces.ts';
 import type { NameShape } from '../mapbuild/nameFit.ts';
 import { opinion, reasons } from './systems/diplomacy.ts';
 import { reserves } from './systems/economy.ts';
-import { type Faction, type HistoryEntry, type Nation, type Pact, type Sim, type War } from './world.ts';
+import { type Faction, type HistoryEntry, type Nation, type Pact, type Sim, type Treaty, type War } from './world.ts';
 
 /** What the map needs many times a second. */
 export interface Frame {
@@ -61,6 +61,7 @@ export interface Report {
   wars: War[];
   factions: Faction[];
   pacts: Pact[];
+  treaties: Treaty[];
   tension: number;
   /** New entries of the history. */
   log: HistoryEntry[];
@@ -110,7 +111,7 @@ export function reportOf(sim: Sim, seen: number, watched: number, labels: Report
   return {
     nations, owner: state.owner.slice(), home: state.home.slice(), loyalty: state.loyalty.slice(), damage: state.damage.slice(), population: state.population.slice(),
     civilian: state.civilian.slice(), military: state.military.slice(), dockyards: state.dockyards.slice(), infrastructure: state.infrastructure.slice(),
-    slots: state.slots.slice(), resources: state.resources.slice(), wars: state.wars, factions: state.factions, pacts: state.pacts, tension: state.tension,
+    slots: state.slots.slice(), resources: state.resources.slice(), wars: state.wars, factions: state.factions, pacts: state.pacts, treaties: state.treaties, tension: state.tension,
     log: state.log.slice(seen), labels, opinions: opinionsOf(sim, watched),
   };
 }
